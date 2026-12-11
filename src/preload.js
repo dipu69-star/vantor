@@ -40,5 +40,9 @@ contextBridge.exposeInMainWorld('vantor', {
   downloadsClearCompleted: () => ipcRenderer.send('downloads-clear-completed'),
   onDownloadManager: (fn) => ipcRenderer.on('download-manager', (e, data) => fn(data)),
   onOpenTab: (fn) => ipcRenderer.on('open-tab', (e, data) => fn(data)),
-  onTabCrashed: (fn) => ipcRenderer.on('tab-crashed', (e, data) => fn(data))
+  onTabCrashed: (fn) => ipcRenderer.on('tab-crashed', (e, data) => fn(data)),
+  guestPreloadPath: () => ipcRenderer.invoke('guest-preload-path'),
+  videoButtonSetting: (enabled) => ipcRenderer.send('video-button-setting', !!enabled),
+  onMediaDetected: (fn) => ipcRenderer.on('media-detected', (e, data) => fn(data)),
+  onMediaDownloadStarted: (fn) => ipcRenderer.on('media-download-started', (e, data) => fn(data))
 });

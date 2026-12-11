@@ -5,7 +5,7 @@
  * renderer, everything around them (shield blocking, downloads,
  * permissions, suggestions, news, persistence) lives here.
  */
-const { app, BrowserWindow, session, ipcMain, shell, dialog, clipboard, net, safeStorage } = require('electron');
+const { app, BrowserWindow, session, ipcMain, shell, dialog, clipboard, net, safeStorage, webContents } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const https = require('https');
@@ -261,6 +261,85 @@ function noteBlocked(webContentsId, isPrivate) {
   }
 }
 
+/* ---------------- media request sniffer ----------------
+ * Many players never expose a direct file in the DOM: the mp4 only
+ * appears as a network request (often inside an iframe). Observe
+ * responses per session and remember direct media files per tab, so
+ * the chrome can offer a toolbar download icon. In-memory only —
+ * private-window detections are never persisted anywhere.
+ * Hard boundary: streaming hosts and HLS/DASH manifests excluded. */
+const MEDIA_EXTS = ['mp4', 'webm', 'mkv', 'mov', 'avi', 'mp3', 'm4a', 'ogg', 'wav', 'flac'];
+const MEDIA_BLOCKED_HOSTS = ['youtube.com', 'youtu.be', 'googlevideo.com', 'vimeo.com',
+  'twitch.tv', 'netflix.com', 'hotstar.com', 'primevideo.com', 'disneyplus.com'];
+function mediaHostBlocked(host) {
+  host = (host || '').toLowerCase();
+  return MEDIA_BLOCKED_HOSTS.some((h) => host === h || host.endsWith('.' + h));
+}
+const mediaByContents = new Map(); // guest id -> [{url, filename, time}]
+const mediaNotifyTimers = new Map();
+function notifyMedia(guestId) {
+  if (mediaNotifyTimers.has(guestId)) return;
+  mediaNotifyTimers.set(guestId, setTimeout(() => {
+    mediaNotifyTimers.delete(guestId);
+    const target = windowForGuest(guestId);
+    if (target) {
+      try {
+        target.webContents.send('media-detected', {
+          webContentsId: guestId,
+          items: (mediaByContents.get(guestId) || [])
+            .map((m) => ({ url: m.url, filename: m.filename }))
+        });
+      } catch (e) { /* window gone */ }
+    }
+  }, 250));
+}
+function clearMedia(guestId) {
+  if (mediaByContents.delete(guestId)) notifyMedia(guestId);
+}
+function sniffMedia(details) {
+  try {
+    const guestId = details.webContentsId;
+    if (!guestId || details.statusCode < 200 || details.statusCode >= 300) return;
+    if (['mainFrame', 'subFrame', 'image', 'font', 'stylesheet', 'script']
+      .includes(details.resourceType)) return;
+    let u;
+    try { u = new URL(details.url); } catch (e) { return; }
+    if (!/^https?:$/.test(u.protocol)) return;
+    if (mediaHostBlocked(u.hostname)) return;
+    if (details.referrer) {
+      try { if (mediaHostBlocked(new URL(details.referrer).hostname)) return; }
+      catch (e) { /* ignore */ }
+    }
+    if (/\.(m3u8|mpd)(\?|$)/i.test(u.pathname + u.search)) return;
+    const ext = (u.pathname.toLowerCase().match(/\.([a-z0-9]{2,5})$/) || [])[1] || '';
+    let contentType = '';
+    const headers = details.responseHeaders || {};
+    for (const k of Object.keys(headers)) {
+      if (k.toLowerCase() === 'content-type') {
+        contentType = String(Array.isArray(headers[k]) ? headers[k][0] : headers[k])
+          .toLowerCase().split(';')[0].trim();
+        break;
+      }
+    }
+    if (contentType.includes('mpegurl') || contentType.includes('dash+xml')) return;
+    const byExt = MEDIA_EXTS.includes(ext);
+    const byType = /^(video|audio)\//.test(contentType);
+    if (!byExt && !byType) return;
+    // Extension-less media URLs only count when the server says so,
+    // and tiny audio/video beacons are not downloads.
+    let filename = '';
+    try { filename = decodeURIComponent(u.pathname.split('/').pop() || ''); }
+    catch (e) { filename = u.pathname.split('/').pop() || ''; }
+    if (!byExt) filename = filename || ('media.' + (contentType.split('/')[1] || 'mp4'));
+    const list = mediaByContents.get(guestId) || [];
+    const existing = list.findIndex((m) => m.url === details.url);
+    if (existing >= 0) list.splice(existing, 1);
+    list.unshift({ url: details.url, filename, time: Date.now() });
+    mediaByContents.set(guestId, list.slice(0, 20));
+    notifyMedia(guestId);
+  } catch (e) { crashLog('sniffMedia', e); }
+}
+
 function wireSession(ses, isPrivate) {
   // webRequest callbacks must fire exactly once; a throw after the first
   // call (or a second call) is an uncaught main-process exception, which
@@ -272,6 +351,10 @@ function wireSession(ses, isPrivate) {
   ses.webRequest.onBeforeRequest((details, callback) => {
     const cb = once(callback);
     try {
+      // New top page: yesterday's detected media no longer applies.
+      if (details.resourceType === 'mainFrame' && details.webContentsId) {
+        clearMedia(details.webContentsId);
+      }
       const pageUrl = details.referrer || '';
       // HTTPS-first upgrade (per-site toggle can disable it).
       if (store.settings.httpsFirst && details.url.startsWith('http://')) {
@@ -303,6 +386,7 @@ function wireSession(ses, isPrivate) {
 
   ses.webRequest.onHeadersReceived((details, callback) => {
     const cb = once(callback);
+    sniffMedia(details);
     try {
       // Fast path: nothing to strip for most users/requests.
       const stripThirdParty = !store.settings.thirdPartyCookies && details.referrer;
@@ -787,6 +871,94 @@ app.whenReady().then(() => {
 app.on('before-quit', () => { flushStoreSync(); });
 app.on('window-all-closed', () => { flushStoreSync(); app.quit(); });
 
+
+/* Subframe video button: Electron webview preloads do NOT run inside
+ * iframes (verified headlessly, nodeIntegrationInSubFrames does not
+ * change it for <webview> guests), and most embed players live in
+ * iframes. So main injects the same guest-preload script into every
+ * subframe, with a small ipcRenderer shim: config is embedded, clicks
+ * report over console-message. A page could forge a console message,
+ * so main only honours a click when the URL is one the media sniffer
+ * actually saw this tab load — no drive-by downloads of arbitrary
+ * files. Main-frame clicks keep the unforgeable preload IPC path. */
+let guestPreloadSource = null;
+const dlTokensByGuest = new Map(); // guest id -> Set of frame tokens
+function guestConfigFor(contents) {
+  const rec = recordForGuest(contents.id);
+  const isPrivate = rec ? !!rec.isPrivate
+    : contents.session !== session.defaultSession;
+  let topBlocked = false;
+  try { topBlocked = mediaHostBlocked(new URL(contents.getURL()).hostname); }
+  catch (e) { /* about:blank etc. */ }
+  return {
+    enabled: store.settings.videoDownloadButton !== false,
+    accent: isPrivate ? '#a78bfa' : (store.settings.accent || '#38bdf8'),
+    private: isPrivate,
+    topBlocked
+  };
+}
+function injectVideoButtonFrame(contents, frame) {
+  try {
+    const cfg = guestConfigFor(contents);
+    if (!cfg.enabled || cfg.topBlocked) return;
+    if (!guestPreloadSource) {
+      guestPreloadSource = fs.readFileSync(
+        path.join(__dirname, 'guest-preload.js'), 'utf8');
+    }
+    const shim = '(function(){' +
+      'var __cfg=' + JSON.stringify(cfg) + ';' +
+      'var __vantorIpc={' +
+      'sendToHost:function(ch,data){try{console.log("__VANTOR_DL__"+' +
+      'JSON.stringify({ch:ch,t:data&&data.t,url:data&&data.url}));}catch(e){}},' +
+      'invoke:function(){return Promise.resolve(__cfg);},' +
+      'on:function(ch,fn){window.__vantorDlCfg=fn;}};' +
+      'var require=function(){return {ipcRenderer:__vantorIpc};};\n';
+    frame.executeJavaScript(shim + guestPreloadSource + '\n})()')
+      .catch(() => { /* frame navigated away */ });
+  } catch (e) { crashLog('injectVideoButtonFrame', e); }
+}
+async function handleSubframeDownload(contents, data) {
+  try {
+    if (store.settings.videoDownloadButton === false) return;
+    const tokens = dlTokensByGuest.get(contents.id);
+    if (!data.t || !tokens || !tokens.has(String(data.t))) return;
+    const cfg = guestConfigFor(contents);
+    if (cfg.topBlocked) return;
+    const url = String(data.url || '');
+    if (!dlUrlAllowed(url)) return;
+    if (!/\.(mp4|webm|mkv|mov|avi|mp3|m4a|ogg|wav|flac)(\?|$)/i.test(url)) return;
+    // Anti-forgery gate: only files this tab really loaded as media.
+    const sniffed = mediaByContents.get(contents.id) || [];
+    const owner = windowForGuest(contents.id);
+    if (!sniffed.some((m) => m.url === url)) {
+      if (owner) {
+        try {
+          owner.webContents.send('media-download-started',
+            { error: 'Press play first, then use the download button' });
+        } catch (e) { /* ignore */ }
+      }
+      return;
+    }
+    let cookie = '';
+    try {
+      const cookies = await contents.session.cookies.get({ url });
+      cookie = cookies.map((c) => c.name + '=' + c.value).join('; ');
+    } catch (e) { /* proceed without cookies */ }
+    const rec = recordForGuest(contents.id);
+    const started = await dlStart({
+      url, referer: contents.getURL(), cookie,
+      isPrivate: cfg.private, ownerId: rec ? rec.win.webContents.id : null
+    });
+    if (owner) {
+      try {
+        owner.webContents.send('media-download-started', started
+          ? { filename: started.filename }
+          : { error: 'That file cannot be downloaded directly' });
+      } catch (e) { /* ignore */ }
+    }
+  } catch (e) { crashLog('handleSubframeDownload', e); }
+}
+
 // HTML5 fullscreen for guest webviews + external protocol links.
 app.on('web-contents-created', (event, contents) => {
   if (contents.getType() === 'webview') {
@@ -801,6 +973,34 @@ app.on('web-contents-created', (event, contents) => {
       if (details.reason !== 'clean-exit' && owner) {
         owner.webContents.send('tab-crashed', { webContentsId: contents.id, reason: details.reason });
       }
+      guestOwner.delete(contents.id);
+    });
+    contents.on('did-frame-finish-load', (event, isMainFrame, frameProcessId, frameRoutingId) => {
+      if (isMainFrame) return; // preload handles the main frame
+      try {
+        const frame = contents.mainFrame.framesInSubtree
+          .find((f) => f.processId === frameProcessId &&
+            f.routingId === frameRoutingId);
+        if (frame) injectVideoButtonFrame(contents, frame);
+      } catch (e) { /* frame gone */ }
+    });
+    contents.on('console-message', (event, level, message) => {
+      if (!message || !message.startsWith('__VANTOR_DL__')) return;
+      let data = null;
+      try { data = JSON.parse(message.slice('__VANTOR_DL__'.length)); }
+      catch (e) { return; }
+      if (!data) return;
+      if (data.ch === 'vantor-media-hello' && data.t) {
+        if (!dlTokensByGuest.has(contents.id)) dlTokensByGuest.set(contents.id, new Set());
+        dlTokensByGuest.get(contents.id).add(String(data.t));
+      } else if (data.ch === 'vantor-media-download') {
+        handleSubframeDownload(contents, data);
+      }
+    });
+    contents.on('destroyed', () => {
+      dlTokensByGuest.delete(contents.id);
+      mediaByContents.delete(contents.id);
+      blockedByContents.delete(contents.id);
       guestOwner.delete(contents.id);
     });
     contents.on('enter-html-full-screen', () => { const o = windowForGuest(contents.id); if (o) o.setFullScreen(true); });
@@ -861,6 +1061,51 @@ ipcMain.handle('clear-data', async (e, what) => {
   return true;
 });
 ipcMain.handle('app-version', () => app.getVersion());
+/* Guest preload (all frames): path for the renderer to attach, config
+ * for the preload itself, and live setting-toggle broadcast to every
+ * guest frame (iframes included). */
+ipcMain.handle('guest-preload-path', () => path.join(__dirname, 'guest-preload.js'));
+ipcMain.handle('vantor-guest-config', (e) => {
+  const rec = recordForGuest(e.sender.id);
+  const isPrivate = rec ? !!rec.isPrivate
+    : e.sender.session !== session.defaultSession;
+  let topBlocked = false;
+  try { topBlocked = mediaHostBlocked(new URL(e.sender.getURL()).hostname); }
+  catch (err) { /* about:blank etc. */ }
+  return {
+    enabled: store.settings.videoDownloadButton !== false,
+    accent: isPrivate ? '#a78bfa' : (store.settings.accent || '#38bdf8'),
+    private: isPrivate,
+    topBlocked
+  };
+});
+ipcMain.on('video-button-setting', (e, enabled) => {
+  const rec = recordForSender(e.sender);
+  if (!(rec && rec.isPrivate)) {
+    store.settings.videoDownloadButton = !!enabled;
+    saveStore();
+  }
+  for (const [guestId, hostId] of guestOwner) {
+    if (rec && rec.isPrivate && hostId !== e.sender.id) continue;
+    const guest = webContents.fromId(guestId);
+    if (!guest || guest.isDestroyed()) continue;
+    try {
+      for (const frame of guest.mainFrame.framesInSubtree) {
+        try { frame.send('vantor-dl-config', { enabled: !!enabled }); }
+        catch (err) { /* frame gone */ }
+        // Subframe copies listen via the shim handler instead.
+        try {
+          frame.executeJavaScript(
+            'window.__vantorDlCfg&&window.__vantorDlCfg(null,{enabled:' +
+            (!!enabled) + '})').catch(() => {});
+        } catch (err) { /* frame gone */ }
+        if (enabled && frame !== guest.mainFrame) {
+          injectVideoButtonFrame(guest, frame);
+        }
+      }
+    } catch (err) { /* guest gone */ }
+  }
+});
 ipcMain.on('clear-private', async (e) => {
   try {
     const rec = recordForSender(e.sender);

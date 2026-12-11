@@ -38,6 +38,7 @@ let activeId = null;
 let tabSeq = 0;
 let blocklistSize = 766;
 let closedTabs = [];
+let GUEST_PRELOAD = ''; // guest preload path (all frames) from main
 
 const settings = () => S.settings;
 const activeTab = () => tabs.find((t) => t.id === activeId);
@@ -133,7 +134,8 @@ function newTab(opts = {}) {
     pinned: !!opts.pinned, muted: false, splitWith: null,
     // Restored/background tabs stay unloaded until first opened, so
     // startup doesn't spin up a dozen live webviews at once (OOM/jank).
-    lazy: !!opts.lazy, pending: false
+    lazy: !!opts.lazy, pending: false,
+    detectedMedia: [], _dlTokens: new Set()
   };
   tabs.push(tab);
   if (opts.activate !== false) activeId = tab.id;
@@ -171,10 +173,16 @@ function ensureWebview(tab) {
   if (tab.webview) return tab.webview;
   const wv = document.createElement('webview');
   wv.setAttribute('allowpopups', '');
+  // Guest preload runs in every frame (iframes too) and powers the
+  // floating download button where embed players actually live.
+  if (GUEST_PRELOAD) wv.setAttribute('preload', GUEST_PRELOAD);
   if (tab.private) wv.setAttribute('partition', PRIVATE_PARTITION);
   const jsOn = settings().javascript && siteSetting(hostOf(tab.url), 'javascript') !== false;
+  // nodeIntegrationInSubFrames makes the guest preload run inside
+  // iframes too (embed players); nodeIntegration stays off and the
+  // preload runs isolated/sandboxed, so pages get no Node access.
   wv.setAttribute('webpreferences', 'javascript=' + (jsOn ? 'yes' : 'no') +
-    ',contextIsolation=yes,nodeIntegration=no');
+    ',contextIsolation=yes,nodeIntegration=no,nodeIntegrationInSubFrames=yes');
   wv.classList.add('hidden');
   $('webviews').appendChild(wv);
   tab.webview = wv;
@@ -187,17 +195,19 @@ function wireWebview(tab, wv) {
     try { wv.setZoomFactor(tab.zoom); } catch (e) { /* ignore */ }
     if (tab.desktopUA) { try { wv.setUserAgent(MOBILE_UA); } catch (e) { /* ignore */ } }
     injectCosmetic(tab);
-    injectVideoButton(tab);
   });
-  wv.addEventListener('console-message', (e) => {
-    // Channel for the floating "Download this video" button. The page
-    // cannot forge it without the per-tab token embedded at injection;
-    // the URL is still re-validated here and again in main.
-    const msg = (e && e.message) || '';
-    if (!msg.startsWith('__VANTOR_DL__')) return;
-    let data = null;
-    try { data = JSON.parse(msg.slice('__VANTOR_DL__'.length)); } catch (err) { return; }
-    if (!data || data.t !== tab._dlToken) return;
+  wv.addEventListener('ipc-message', (e) => {
+    // Channel for the floating "Download this video" button (guest
+    // preload, every frame). The page cannot forge it: it has no
+    // ipcRenderer access, and clicks must carry a token a frame
+    // registered via hello. URL re-validated here and again in main.
+    const data = (e.args && e.args[0]) || {};
+    if (e.channel === 'vantor-media-hello') {
+      if (data.t) tab._dlTokens.add(String(data.t));
+      return;
+    }
+    if (e.channel !== 'vantor-media-download') return;
+    if (!data.t || !tab._dlTokens.has(String(data.t))) return;
     if (!settings().videoDownloadButton) return;
     if (isStreamingHost(hostOf(tab.url))) return;
     if (!isDirectMediaUrl(data.url)) return;
@@ -245,12 +255,13 @@ function onNavigated(tab, url, inPage) {
     return;
   }
   tab.url = url; tab.internal = null;
+  if (!inPage) { tab.detectedMedia = []; tab._dlTokens = new Set(); }
   try {
     tab.canBack = tab.webview.canGoBack(); tab.canForward = tab.webview.canGoForward();
   } catch (e) { /* not ready */ }
   if (!tab.private && /^https?:/.test(url)) recordHistory(url, tab.title);
   scheduleTabs(); persist();
-  if (!inPage) { injectCosmetic(tab); injectVideoButton(tab); }
+  if (!inPage) injectCosmetic(tab);
 }
 function recordHistory(url, title) {
   if (!url || !/^https?:/.test(url)) return;
@@ -353,6 +364,13 @@ function syncChrome() {
   const badge = $('shield-badge');
   badge.textContent = tab.blocked > 99 ? '99+' : String(tab.blocked);
   badge.classList.toggle('hidden', !tab.blocked);
+  const mediaBtn = $('media-download');
+  if (mediaBtn) {
+    const n = (!tab.internal && tab.detectedMedia) ? tab.detectedMedia.length : 0;
+    mediaBtn.classList.toggle('hidden', !n);
+    const mb = $('media-badge');
+    if (mb) { mb.textContent = n > 9 ? '9+' : String(n); mb.classList.toggle('hidden', n < 2); }
+  }
   const starred = S.bookmarks.some((b) => b.url === tab.url);
   $('bookmark-star').innerHTML = starred ? '&#9733;' : '&#9734;';
   $('bookmark-star').style.color = starred ? 'var(--accent)' : '';
@@ -1122,7 +1140,8 @@ function renderSettings(page, tab) {
     if (key === 'bookmarkBar' || key === 'sidebar') syncChrome();
     if (key === 'forceDarkPages') { for (const t of tabs) reloadTab(t); }
     if (key === 'videoDownloadButton') {
-      for (const t of tabs) { if (s[key]) injectVideoButton(t); else removeVideoButton(t); }
+      // Broadcast to every guest frame (iframes included) via main.
+      window.vantor.videoButtonSetting(s[key]);
     }
     if (key === 'hardwareAcceleration') toast('Hardware acceleration ' + (s[key] ? 'on' : 'off') + ' — restart VANTOR to apply');
   }));
@@ -1256,6 +1275,7 @@ async function init() {
     ];
   }
   blocklistSize = await window.vantor.blocklistSize().catch(() => 766);
+  GUEST_PRELOAD = await window.vantor.guestPreloadPath().catch(() => '');
   applyTheme();
   if (IS_PRIVATE_WINDOW) {
     document.title = 'VANTOR — Private';
@@ -1282,6 +1302,7 @@ async function init() {
   $('shield').addEventListener('click', () => togglePanel('shield-panel', buildShield));
   $('menu').addEventListener('click', () => togglePanel('menu-panel', buildMenu));
   $('bookmark-star').addEventListener('click', toggleBookmark);
+  $('media-download').addEventListener('click', () => downloadVideo(activeTab()));
   $('lock').addEventListener('click', () => {
     const t = activeTab();
     toast(t.internal ? 'Internal VANTOR page'
@@ -1406,6 +1427,17 @@ async function init() {
         renderDownloads($('page'), tab);
       }
     }
+  });
+  window.vantor.onMediaDetected(({ webContentsId, items }) => {
+    const tab = tabs.find((t) => t.webContentsId === webContentsId);
+    if (!tab) return;
+    tab.detectedMedia = (items || []).filter((m) => isDetectedMediaUrl(m.url));
+    if (tab.id === activeId) scheduleChrome();
+  });
+  window.vantor.onMediaDownloadStarted((d) => {
+    toast(d && d.filename
+      ? 'Downloading ' + d.filename + ' — see Downloads'
+      : (d && d.error) || 'That file cannot be downloaded directly');
   });
   window.vantor.onOpenTab(({ url }) => {
     const tab = activeTab();
@@ -1725,6 +1757,14 @@ function isStreamingHost(host) {
   host = (host || '').toLowerCase();
   return STREAMING_HOSTS.some((h) => host === h || host.endsWith('.' + h));
 }
+// Detected-media URLs were already validated by main's sniffer
+// (extension OR media content-type); extension-less files count too.
+function isDetectedMediaUrl(url) {
+  if (!/^https?:\/\//i.test(url || '')) return false;
+  if (isStreamingHost(hostOf(url))) return false;
+  if (/\.(m3u8|mpd)(\?|$)/i.test(url)) return false;
+  return true;
+}
 function isDirectMediaUrl(url) {
   if (!/^https?:\/\//i.test(url || '')) return false;
   if (isStreamingHost(hostOf(url))) return false;
@@ -1738,200 +1778,9 @@ async function startMediaDownload(tab, url) {
   if (res) toast('Downloading ' + res.filename + ' — see Downloads');
   else toast('That file cannot be downloaded directly');
 }
-/* Floating IDM-style "Download this video" button, injected into the
- * page. Only for direct media files; never on streaming hosts and
- * never for blob:/MSE/HLS/DASH streams (no direct file = no button).
- * Clicks report back over console-message with a per-tab token; the
- * download itself goes through the fast download manager with the
- * originating (normal or private) session. */
-function vantorVideoButton(cfg) {
-  try {
-    if (window.__vantorDl) { window.__vantorDl.refresh(); return; }
-    var host = (location.hostname || '').toLowerCase();
-    var blocked = cfg.blockedHosts.some(function (h) {
-      return host === h || host.endsWith('.' + h);
-    });
-    if (blocked) return;
-    var EXT = /\.(mp4|webm|mkv|mov|avi|mp3|m4a|ogg|wav|flac)(\?|$)/i;
-    function mediaUrl(v) {
-      var cands = [v.currentSrc, v.src];
-      var sources = v.querySelectorAll ? v.querySelectorAll('source') : [];
-      for (var i = 0; i < sources.length; i++) cands.push(sources[i].src);
-      for (var j = 0; j < cands.length; j++) {
-        var u = cands[j] || '';
-        if (!/^https?:\/\//i.test(u)) continue;
-        if (/\.(m3u8|mpd)(\?|$)/i.test(u)) continue;
-        if (!EXT.test(u)) continue;
-        var uh = '';
-        try { uh = new URL(u).hostname.toLowerCase(); } catch (e) { continue; }
-        if (cfg.blockedHosts.some(function (h) {
-          return uh === h || uh.endsWith('.' + h);
-        })) continue;
-        return u;
-      }
-      return '';
-    }
-    var hostEl = document.createElement('div');
-    hostEl.id = 'vantor-dl-btn';
-    hostEl.style.cssText = 'position:fixed;z-index:2147483647;display:none;' +
-      'margin:0;padding:0;border:0;background:transparent;';
-    var shadow = hostEl.attachShadow({ mode: 'open' });
-    shadow.innerHTML =
-      '<style>' +
-      '.pill{display:flex;align-items:center;gap:7px;background:rgba(10,16,28,.92);' +
-      'color:#e8eef7;border:1px solid ' + cfg.accent + ';border-radius:7px;' +
-      'padding:6px 8px 6px 11px;font:600 13px/1.2 system-ui,-apple-system,' +
-      '"Segoe UI",sans-serif;box-shadow:0 4px 16px rgba(0,0,0,.45);cursor:pointer;' +
-      'user-select:none;-webkit-user-select:none;white-space:nowrap}' +
-      '.pill:hover{background:rgba(16,26,44,.97)}' +
-      '.play{width:0;height:0;border-left:10px solid ' + cfg.accent + ';' +
-      'border-top:6px solid transparent;border-bottom:6px solid transparent;flex:none}' +
-      '.x{flex:none;width:18px;height:18px;display:flex;align-items:center;' +
-      'justify-content:center;border-radius:4px;color:#9fb2c8;font-size:14px}' +
-      '.x:hover{background:rgba(255,255,255,.14);color:#fff}' +
-      '</style>' +
-      '<div class="pill" role="button" title="Download this video file">' +
-      '<span class="play"></span><span class="label">Download this video</span>' +
-      '<span class="x" title="Hide">&times;</span></div>';
-    var pill = shadow.querySelector('.pill');
-    var label = shadow.querySelector('.label');
-    var closeBtn = shadow.querySelector('.x');
-    var current = null;      // video the button is attached to
-    var hideTimer = null;
-    var hoveringBtn = false;
-    var attached = new WeakSet();
-    var dismissed = new WeakMap(); // video -> url dismissed for
-    function place() {
-      if (!current || !document.contains(current)) { hide(); return; }
-      var r = current.getBoundingClientRect();
-      if (r.width < 120 || r.height < 68 || r.bottom < 0 || r.top > innerHeight ||
-          r.right < 0 || r.left > innerWidth) { hide(); return; }
-      hostEl.style.display = 'block';
-      var bw = hostEl.offsetWidth || 190;
-      hostEl.style.top = Math.max(4, r.top + 8) + 'px';
-      hostEl.style.left = Math.min(innerWidth - bw - 4,
-        Math.max(4, r.right - bw - 8)) + 'px';
-    }
-    function show(v) {
-      var url = mediaUrl(v);
-      if (!url || dismissed.get(v) === url) return;
-      current = v;
-      label.textContent = 'Download this video';
-      place();
-    }
-    function hide() {
-      hostEl.style.display = 'none';
-      current = null;
-    }
-    function scheduleHide(ms) {
-      clearTimeout(hideTimer);
-      hideTimer = setTimeout(function () { if (!hoveringBtn) hide(); }, ms);
-    }
-    pill.addEventListener('mouseenter', function () {
-      hoveringBtn = true; clearTimeout(hideTimer);
-    });
-    pill.addEventListener('mouseleave', function () {
-      hoveringBtn = false; scheduleHide(350);
-    });
-    closeBtn.addEventListener('click', function (e) {
-      e.stopPropagation(); e.preventDefault();
-      if (current) dismissed.set(current, mediaUrl(current));
-      hide();
-    });
-    pill.addEventListener('click', function (e) {
-      e.stopPropagation(); e.preventDefault();
-      if (!current) return;
-      var url = mediaUrl(current);
-      if (!url) { hide(); return; }
-      console.log('__VANTOR_DL__' + JSON.stringify({ t: cfg.token, url: url }));
-      label.textContent = 'Downloading…';
-      scheduleHide(1600);
-    });
-    function attach(v) {
-      if (attached.has(v)) return;
-      attached.add(v);
-      v.addEventListener('mouseenter', function () {
-        clearTimeout(hideTimer); show(v);
-      });
-      v.addEventListener('mouseleave', function () { scheduleHide(450); });
-    }
-    function scan(briefShow) {
-      var videos = document.querySelectorAll('video');
-      var first = null;
-      videos.forEach(function (v) {
-        attach(v);
-        if (!first && mediaUrl(v)) {
-          var r = v.getBoundingClientRect();
-          if (r.width >= 120 && r.height >= 68 && r.bottom > 0 && r.top < innerHeight) {
-            first = v;
-          }
-        }
-      });
-      if (current && !document.contains(current)) hide();
-      else if (current) place();
-      if (briefShow && first && !current) {
-        show(first);
-        if (current) scheduleHide(4000);
-      }
-    }
-    var scanTimer = null;
-    var observer = new MutationObserver(function () {
-      clearTimeout(scanTimer);
-      scanTimer = setTimeout(function () { scan(false); }, 300);
-    });
-    function start() {
-      (document.body || document.documentElement).appendChild(hostEl);
-      scan(true);
-      observer.observe(document.documentElement, {
-        childList: true, subtree: true, attributes: true,
-        attributeFilter: ['src']
-      });
-    }
-    document.addEventListener('scroll', function () { if (current) place(); },
-      { capture: true, passive: true });
-    window.addEventListener('resize', function () { if (current) place(); });
-    document.addEventListener('fullscreenchange', function () {
-      var fs = document.fullscreenElement;
-      if (fs && current && fs.contains(current)) fs.appendChild(hostEl);
-      else if (document.body) document.body.appendChild(hostEl);
-      if (current) place();
-    });
-    window.__vantorDl = {
-      refresh: function () { scan(true); },
-      destroy: function () {
-        observer.disconnect();
-        clearTimeout(hideTimer); clearTimeout(scanTimer);
-        hostEl.remove();
-        delete window.__vantorDl;
-      }
-    };
-    if (document.body) start();
-    else document.addEventListener('DOMContentLoaded', start);
-  } catch (e) { /* never break the page */ }
-}
-function injectVideoButton(tab) {
-  if (!tab.webview || tab.internal) return;
-  if (!settings().videoDownloadButton) return;
-  if (isStreamingHost(hostOf(tab.url))) return;
-  if (!tab._dlToken) {
-    tab._dlToken = Math.random().toString(36).slice(2) +
-      Math.random().toString(36).slice(2);
-  }
-  const cfg = {
-    token: tab._dlToken,
-    accent: (IS_PRIVATE_WINDOW || tab.private) ? '#a78bfa'
-      : (settings().accent || '#38bdf8'),
-    blockedHosts: STREAMING_HOSTS
-  };
-  const js = '(' + vantorVideoButton.toString() + ')(' +
-    JSON.stringify(cfg) + ')';
-  tab.webview.executeJavaScript(js).catch(() => {});
-}
-function removeVideoButton(tab) {
-  if (!tab.webview || tab.internal) return;
-  tab.webview.executeJavaScript(
-    'window.__vantorDl&&window.__vantorDl.destroy()').catch(() => {});
-}
+/* The floating IDM-style "Download this video" button now lives in
+ * src/guest-preload.js, which runs in every frame (iframes included)
+ * and reports clicks over ipc-message with a per-frame token. */
 async function downloadVideo(tab) {
   if (!tab.webview || tab.internal) { toast('Open a page with a video first'); return; }
   if (isStreamingHost(hostOf(tab.url))) {
@@ -1954,6 +1803,11 @@ async function downloadVideo(tab) {
     })()`);
   } catch (e) { /* ignore */ }
   found = (found || []).filter(isDirectMediaUrl);
+  // Plus whatever the network sniffer saw (iframe players, JS-loaded
+  // files that never appear as a DOM source).
+  for (const m of tab.detectedMedia || []) {
+    if (isDetectedMediaUrl(m.url) && !found.includes(m.url)) found.push(m.url);
+  }
   if (!found.length) { toast('No direct video file found on this page'); return; }
   if (found.length === 1) { startMediaDownload(tab, found[0]); return; }
   openModal('Download video',
