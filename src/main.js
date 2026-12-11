@@ -315,12 +315,45 @@ function createWindow() {
   win.on('closed', () => { win = null; });
 }
 
+function versionNewer(a, b) { // is a newer than b? "1.2.3" style
+  const pa = String(a).split('.').map(n => parseInt(n, 10) || 0);
+  const pb = String(b).split('.').map(n => parseInt(n, 10) || 0);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) > (pb[i] || 0);
+  }
+  return false;
+}
+async function checkForUpdates(manual) {
+  try {
+    const res = await net.fetch('https://raw.githubusercontent.com/dipu69-star/vantor/main/update.json');
+    if (!res.ok) throw new Error('http ' + res.status);
+    const m = await res.json();
+    if (m.pcVersion && versionNewer(m.pcVersion, app.getVersion())) {
+      const { response } = await dialog.showMessageBox(win, {
+        type: 'info', title: 'VANTOR update available',
+        message: 'VANTOR ' + m.pcVersion + ' is available (you have ' + app.getVersion() + ').',
+        detail: (m.pcNotes || m.notes || '') + '\n\nDownload the new installer and run it to update.',
+        buttons: ['Download update', 'Later'], defaultId: 0, cancelId: 1
+      });
+      if (response === 0 && m.pcUrl) shell.openExternal(m.pcUrl).catch(() => {});
+      return true;
+    }
+    if (manual) await dialog.showMessageBox(win, { type: 'info', title: 'VANTOR', message: 'VANTOR is up to date (' + app.getVersion() + ').', buttons: ['OK'] });
+    return false;
+  } catch (e) {
+    if (manual) await dialog.showMessageBox(win, { type: 'warning', title: 'VANTOR', message: 'Could not check for updates. Check your connection and try again.', buttons: ['OK'] });
+    return false;
+  }
+}
+ipcMain.on('check-updates', () => { checkForUpdates(true); });
+
 app.whenReady().then(() => {
   loadStore();
   loadBlocklist();
   wireSession(session.defaultSession, false);
   wireSession(session.fromPartition('vantor-private'), true);
   createWindow();
+  setTimeout(() => { checkForUpdates(false); }, 4000);
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 });
 app.on('window-all-closed', () => { saveStore(); app.quit(); });
