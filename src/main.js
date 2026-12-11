@@ -12,6 +12,7 @@ const https = require('https');
 const http = require('http');
 const crypto = require('crypto');
 const syncCrypto = require('./sync');
+const searchData = require('./search');
 
 const APP_NAME = 'VANTOR';
 let win = null; // main (normal) window
@@ -84,7 +85,7 @@ const DEFAULT_SETTINGS = {
   downloadConfirm: false, restoreSession: true, desktopDefault: false,
   bookmarkBar: true, sidebar: false, forceDarkPages: false, homeStats: true,
   videoDownloadButton: true,
-  newTabPage: 'search', searchExperience: 'engine',
+  newTabPage: 'search', searchExperience: 'vantor',
   hardwareAcceleration: true,
   permissionDefault: 'ask'
 };
@@ -94,6 +95,7 @@ let store = {
   downloads: [], sessionTabs: [], allowlist: [], customBlock: [],
   siteSettings: {}, sitePermissions: {}, blockedTotal: 0,
   searchHistory: [], extensions: [],
+  searchApi: { keyEnc: '' }, searchUiV13: false,
   sync: { enabled: false, codeEnc: '', includeHistory: true, auto: false,
     deviceId: '', lastSyncAt: 0, lastStatus: 'Not set up', lastDirection: '' }
 };
@@ -108,6 +110,13 @@ function loadStore() {
   if (Array.isArray(store.downloads) && store.downloads.length > 200) store.downloads.length = 200;
   if (!Array.isArray(store.searchHistory)) store.searchHistory = [];
   if (!Array.isArray(store.extensions)) store.extensions = [];
+  store.searchApi = { keyEnc: '', ...(store.searchApi || {}) };
+  // 1.3: results open in VANTOR's own UI by default (user correction).
+  // One-time migration; afterwards the Settings choice is respected.
+  if (!store.searchUiV13) {
+    store.searchUiV13 = true;
+    store.settings.searchExperience = 'vantor';
+  }
   store.sync = { enabled: false, codeEnc: '', includeHistory: true, auto: false,
     deviceId: '', lastSyncAt: 0, lastStatus: 'Not set up', lastDirection: '',
     ...(store.sync || {}) };
@@ -1320,17 +1329,19 @@ ipcMain.handle('get-state', (e) => {
     // restored tabs, notes or saved site decisions.
     return { ...store, bookmarks: [], folders: [], quickLinks: [],
       history: [], downloads: [], sessionTabs: [],
-      notes: '', siteSettings: {}, sitePermissions: {}, searchHistory: [],
+      notes: '', siteSettings: {}, sitePermissions: {}, searchHistory: [], searchApi: undefined,
       extensions: [], sync: { enabled: false, includeHistory: false, auto: false,
         lastSyncAt: 0, lastStatus: 'Unavailable in private windows', lastDirection: '' } };
   }
-  return store;
+  const { searchApi, ...safe } = store;
+  return safe;
 });
 ipcMain.on('save-state', (e, partial) => {
   if (isPrivateSender(e.sender)) return; // private windows write nothing
   try {
     if (partial && typeof partial === 'object') {
-      const mainOwned = { extensions: store.extensions, sync: store.sync };
+      const mainOwned = { extensions: store.extensions, sync: store.sync,
+        searchApi: store.searchApi, searchUiV13: store.searchUiV13 };
       store = { ...store, ...partial, ...mainOwned,
         settings: { ...DEFAULT_SETTINGS, ...(partial.settings || store.settings) } };
       if (Array.isArray(store.history) && store.history.length > 5000) store.history.length = 5000;
@@ -1343,6 +1354,152 @@ ipcMain.on('save-state', (e, partial) => {
 });
 ipcMain.handle('suggestions', (e, engine, query) =>
   isPrivateSender(e.sender) ? [] : fetchSuggestions(engine, query));
+
+/* ---------------- VANTOR Search results (own UI) ----------------
+ * Full results come from the official Brave Search API with the user's
+ * own free key. The key is stored only through OS-backed safeStorage
+ * (DPAPI on Windows); without it, it lives in memory for this run and
+ * Settings says so. No key: DuckDuckGo Instant Answer + Wikipedia.
+ * Private windows may use the key; nothing is recorded. */
+let searchKeyMemory = '';
+function readSearchKey() {
+  if (searchKeyMemory) return searchKeyMemory;
+  try {
+    if (store.searchApi && store.searchApi.keyEnc &&
+        safeStorage.isEncryptionAvailable()) {
+      searchKeyMemory = safeStorage.decryptString(
+        Buffer.from(store.searchApi.keyEnc, 'base64'));
+      return searchKeyMemory;
+    }
+  } catch (e) { crashLog('search-key-read', e); }
+  return '';
+}
+function searchKeyStatus() {
+  let encryption = false;
+  try { encryption = safeStorage.isEncryptionAvailable(); } catch (e) { /* ignore */ }
+  return {
+    hasKey: !!readSearchKey(),
+    stored: !!(store.searchApi && store.searchApi.keyEnc),
+    encryptionAvailable: encryption
+  };
+}
+async function fetchJson(url, opts, ms) {
+  const res = await fetchWithTimeout(url, opts, ms || 8000);
+  const text = await res.text();
+  let json = null;
+  try { json = JSON.parse(text); } catch (e) { /* non-JSON */ }
+  return { ok: res.ok, status: res.status, json };
+}
+async function braveSearch(key, query, category) {
+  const r = await fetchJson(searchData.braveEndpoint(category, query), {
+    headers: {
+      Accept: 'application/json',
+      'Accept-Encoding': 'gzip',
+      'X-Subscription-Token': key
+    }
+  }, 10000);
+  if (!r.ok) {
+    const err = new Error('Brave Search API error ' + r.status);
+    err.status = r.status;
+    throw err;
+  }
+  return searchData.normalizeBrave(r.json, category);
+}
+async function fallbackSearch(query) {
+  const [ddg, wikiOpen] = await Promise.all([
+    fetchJson(searchData.ddgEndpoint(query), {
+      headers: { Accept: 'application/json', 'User-Agent': 'VANTOR/1.3' }
+    }, 8000).then((r) => (r.ok ? r.json : null)).catch(() => null),
+    fetchJson(searchData.wikiSearchEndpoint(query), {
+      headers: { Accept: 'application/json', 'User-Agent': 'VANTOR/1.3' }
+    }, 8000).then((r) => (r.ok ? r.json : null)).catch(() => null)
+  ]);
+  let summary = null;
+  const topTitle = Array.isArray(wikiOpen) && Array.isArray(wikiOpen[1])
+    ? wikiOpen[1][0] : '';
+  if (topTitle) {
+    summary = await fetchJson(searchData.wikiSummaryEndpoint(query, topTitle), {
+      headers: { Accept: 'application/json', 'User-Agent': 'VANTOR/1.3' }
+    }, 8000).then((r) => (r.ok ? r.json : null)).catch(() => null);
+  }
+  return searchData.normalizeFallback(ddg, wikiOpen, summary);
+}
+async function runSearch(query, category, isPrivate) {
+  const q = String(query || '').trim().slice(0, 400);
+  const cat = searchData.CATEGORIES.includes(category) ? category : 'all';
+  if (!q) return { ok: false, error: 'empty' };
+  const key = readSearchKey();
+  const relatedAllowed = !isPrivate || !!store.settings.privateSuggestions;
+  const relatedP = relatedAllowed
+    ? fetchSuggestions('brave', q).catch(() => []) : Promise.resolve([]);
+  if (key) {
+    try {
+      const data = await braveSearch(key, q, cat);
+      const sug = await relatedP;
+      const related = [...new Set([...(data.related || []), ...sug])]
+        .filter((x) => x.toLowerCase() !== q.toLowerCase()).slice(0, 8);
+      return { ok: true, source: 'brave-api', category: cat, query: q,
+        knowledge: data.knowledge, results: data.results, related };
+    } catch (e) {
+      // Honest degradation: say the key/API failed, still show the
+      // no-key answer instead of a blank page.
+      const data = cat === 'all' ? await fallbackSearch(q)
+        : { knowledge: null, results: [] };
+      return { ok: true, source: 'fallback', category: cat, query: q,
+        knowledge: data.knowledge, results: data.results,
+        related: (await relatedP).slice(0, 8),
+        keyError: e.status === 401 || e.status === 403 ? 'invalid-key'
+          : e.status === 429 ? 'rate-limit' : 'api-error' };
+    }
+  }
+  if (cat !== 'all') {
+    return { ok: true, source: 'fallback', category: cat, query: q,
+      knowledge: null, results: [], related: (await relatedP).slice(0, 8),
+      limited: true };
+  }
+  const data = await fallbackSearch(q);
+  return { ok: true, source: 'fallback', category: cat, query: q,
+    knowledge: data.knowledge, results: data.results,
+    related: (await relatedP).slice(0, 8) };
+}
+ipcMain.handle('search-results', (e, query, category) =>
+  runSearch(query, category, isPrivateSender(e.sender))
+    .catch(() => ({ ok: false, error: 'network' })));
+ipcMain.handle('search-key-status', () => searchKeyStatus());
+ipcMain.handle('search-key-set', (e, key) => {
+  if (isPrivateSender(e.sender)) return { ok: false, error: 'private' };
+  const raw = String(key || '').trim();
+  if (raw.length < 10 || raw.length > 200) return { ok: false, error: 'format' };
+  searchKeyMemory = raw;
+  store.searchApi.keyEnc = '';
+  try {
+    if (safeStorage.isEncryptionAvailable()) {
+      store.searchApi.keyEnc = safeStorage.encryptString(raw).toString('base64');
+    }
+  } catch (err) { crashLog('search-key-store', err); }
+  saveStore();
+  return { ok: true, ...searchKeyStatus() };
+});
+ipcMain.handle('search-key-clear', (e) => {
+  if (isPrivateSender(e.sender)) return { ok: false, error: 'private' };
+  searchKeyMemory = '';
+  store.searchApi.keyEnc = '';
+  saveStore();
+  return { ok: true, ...searchKeyStatus() };
+});
+ipcMain.handle('search-key-test', async (e, key) => {
+  if (isPrivateSender(e.sender)) return { ok: false, error: 'private' };
+  const raw = String(key || '').trim() || readSearchKey();
+  if (!raw) return { ok: false, error: 'no-key' };
+  try {
+    const data = await braveSearch(raw, 'VANTOR browser', 'all');
+    return { ok: true, count: data.results.length };
+  } catch (err) {
+    return { ok: false, error: err.status === 401 || err.status === 403
+      ? 'invalid-key' : err.status === 429 ? 'rate-limit' : 'api-error',
+      status: err.status || 0 };
+  }
+});
 ipcMain.handle('news', (e) => isPrivateSender(e.sender) ? [] : fetchNews());
 ipcMain.handle('clipboard-text', (e) => isPrivateSender(e.sender) ? '' : clipboard.readText());
 ipcMain.handle('blocklist-size', () => blocklist.size);

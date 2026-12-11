@@ -133,6 +133,24 @@ function vantorSearchUrl(q, category) {
   return 'vantor://search?q=' + encodeURIComponent(q || '') +
     '&cat=' + encodeURIComponent(category || 'all');
 }
+function vantorResultsUrl(q, category) {
+  return 'vantor://results?q=' + encodeURIComponent(q || '') +
+    '&cat=' + encodeURIComponent(category || 'all');
+}
+// Search entry point: VANTOR's own results UI by default; the engine's
+// own page only when the user chose "Engine page" in Settings. Maps
+// always opens the engine page (marked with an external arrow in UI).
+function submitSearch(tab, query, category) {
+  const q = String(query || '').trim();
+  if (!q) return;
+  recordRecentSearch(q);
+  const cat = category || 'all';
+  if (cat === 'maps' || settings().searchExperience !== 'vantor') {
+    navigate(tab, searchUrl(q, cat));
+  } else {
+    navigate(tab, vantorResultsUrl(q, cat));
+  }
+}
 function isDomainLike(text) {
   const t = text.trim();
   if (!t || /\s/.test(t)) return false;
@@ -328,11 +346,13 @@ function navigate(tab, input, replace) {
     const parsed = new URL(url);
     tab.internal = parsed.hostname || 'home';
     tab.url = url;
-    if (tab.internal === 'search') {
+    if (tab.internal === 'search' || tab.internal === 'results') {
       tab.searchQuery = parsed.searchParams.get('q') || '';
       tab.searchCategory = parsed.searchParams.get('cat') || 'all';
     }
-    tab.title = { home: 'New tab', search: 'VANTOR Search', bookmarks: 'Bookmarks',
+    tab.title = { home: 'New tab', search: 'VANTOR Search',
+      results: (tab.searchQuery ? tab.searchQuery + ' — VANTOR Search' : 'VANTOR Search'),
+      bookmarks: 'Bookmarks',
       history: 'History', downloads: 'Downloads', settings: 'Settings' }[tab.internal] || 'VANTOR';
     if (tab.id === activeId) renderPage();
   } else {
@@ -452,12 +472,9 @@ function submitOmnibox(action) {
   const tab = activeTab(); if (!tab) return;
   const text = String(action || '').trim();
   if (text && !isDomainLike(text) && !/^vantor:\/\//i.test(text)) {
-    recordRecentSearch(text);
-    if (settings().searchExperience === 'vantor') {
-      navigate(tab, vantorSearchUrl(text, 'all'));
-      $('omnibox').blur();
-      return;
-    }
+    submitSearch(tab, text, 'all');
+    $('omnibox').blur();
+    return;
   }
   navigate(tab, action);
   $('omnibox').blur();
@@ -687,7 +704,10 @@ function showContextMenu(tab, params) {
       navigator.clipboard.writeText(params.selectionText).catch(() => {});
     });
     menuRow(panel, '&#128269;', 'Search for "' + params.selectionText.slice(0, 30) + '"', '',
-      () => newTab({ url: searchUrl(params.selectionText), private: tab.private }));
+      () => {
+        const t = newTab({ url: 'vantor://search', private: tab.private });
+        submitSearch(t, params.selectionText, 'all');
+      });
   }
   menuRow(panel, '&#8592;', 'Back', '', () => { if (tab.webview) tab.webview.goBack(); });
   menuRow(panel, '&#8635;', 'Reload', '', () => reloadTab(tab));
@@ -726,6 +746,7 @@ function renderPage() {
   }
   if (tab.internal === 'home') renderHome(page, tab);
   else if (tab.internal === 'search') renderSearch(page, tab);
+  else if (tab.internal === 'results') renderResults(page, tab);
   else if (tab.internal === 'bookmarks') renderBookmarks(page, tab);
   else if (tab.internal === 'history') renderHistory(page, tab);
   else if (tab.internal === 'downloads') {
@@ -821,12 +842,7 @@ function renderHome(page, tab) {
     e.preventDefault();
     const q = page.querySelector('#home-q').value.trim();
     if (!q) return;
-    if (!isDomainLike(q)) {
-      recordRecentSearch(q);
-      if (settings().searchExperience === 'vantor') {
-        navigate(tab, vantorSearchUrl(q, 'all')); return;
-      }
-    }
+    if (!isDomainLike(q)) { submitSearch(tab, q, 'all'); return; }
     navigate(tab, q);
   });
   const sc = page.querySelector('#shortcuts');
@@ -1116,7 +1132,8 @@ function renderSearch(page, tab) {
     '</form>' +
     '<div class="search-cats">' + SEARCH_CATEGORIES.map(([id, label]) =>
       '<button type="button" class="chip' + (id === category ? ' sel' : '') +
-      '" data-search-cat="' + id + '">' + label + '</button>').join('') + '</div>' +
+      '" data-search-cat="' + id + '">' + label +
+      (id === 'maps' ? ' &#8599;' : '') + '</button>').join('') + '</div>' +
     (recent.length
       ? '<div class="recent-searches"><div class="recent-head"><span>Recent</span>' +
         '<button id="clear-recent-searches">Clear</button></div>' +
@@ -1124,8 +1141,8 @@ function renderSearch(page, tab) {
           '<span>&#128337;</span><span>' + esc(r.q) + '</span></button>').join('') +
         '</div>'
       : '') +
-    '<div class="search-engine-note">' +
-      esc((ENGINES[settings().engine] || ENGINES.google).name) + '</div>' +
+    '<div class="search-engine-note">Results in VANTOR &middot; Maps opens ' +
+      esc((ENGINES[settings().engine] || ENGINES.google).name) + ' &#8599;</div>' +
     '</div>';
   const input = page.querySelector('#vantor-search-q');
   const box = page.querySelector('#search-suggestions');
@@ -1134,8 +1151,11 @@ function renderSearch(page, tab) {
   const submit = (cat) => {
     const query = input.value.trim();
     if (!query) { input.focus(); return; }
+    // VANTOR Search always lands on VANTOR's own results page
+    // (Maps opens the engine page, marked ↗ on its chip).
     recordRecentSearch(query);
-    navigate(tab, searchUrl(query, cat || category));
+    if ((cat || category) === 'maps') navigate(tab, searchUrl(query, 'maps'));
+    else navigate(tab, vantorResultsUrl(query, cat || category));
   };
   page.querySelector('#vantor-search-form').addEventListener('submit', (e) => {
     e.preventDefault(); submit(category);
@@ -1179,6 +1199,173 @@ function renderSearch(page, tab) {
   });
   input.addEventListener('blur', () => setTimeout(() => box.classList.add('hidden'), 120));
   if (!q) setTimeout(() => input.focus(), 30);
+}
+
+
+/* ---------------- VANTOR Search results (own UI) ----------------
+ * Line-by-line results in VANTOR's own design — never another engine's
+ * page. Data: Brave Search API with the user's free key, else the
+ * limited DuckDuckGo + Wikipedia answer, labelled honestly. */
+let resultsToken = 0;
+function resultCardHtml(r, category) {
+  const thumb = r.thumbnail
+    ? '<img class="res-thumb" src="' + esc(r.thumbnail) +
+      '" alt="" loading="lazy">'
+    : '';
+  const meta = [r.age, r.duration, r.views ? r.views + ' views' : '']
+    .filter(Boolean).join(' · ');
+  return '<article class="res-card" data-res-url="' + esc(r.url) + '">' +
+    '<div class="res-main">' +
+      '<div class="res-site">' +
+        (r.favicon ? '<img src="' + esc(r.favicon) +
+          '" alt="">' : '') +
+        '<span class="res-site-name">' + esc(r.site || r.host) + '</span>' +
+        '<span class="res-host">' + esc(r.host) + '</span>' +
+        (meta ? '<span class="res-age">' + esc(meta) + '</span>' : '') +
+      '</div>' +
+      '<h3 class="res-title">' + esc(r.title) + '</h3>' +
+      (r.snippet ? '<p class="res-snippet">' + esc(r.snippet) + '</p>' : '') +
+      '<div class="res-url">' + esc(r.url) + '</div>' +
+    '</div>' + thumb + '</article>';
+}
+function renderResults(page, tab) {
+  const q = tab.searchQuery || '';
+  const category = SEARCH_CATEGORIES.some(([id]) => id === tab.searchCategory)
+    ? tab.searchCategory : 'all';
+  if (!q) { navigate(tab, vantorSearchUrl('', category)); return; }
+  const engineName = (ENGINES[settings().engine] || ENGINES.google).name;
+  page.innerHTML = '<div class="page-inner results-page">' +
+    '<div class="results-head">' +
+      '<img class="logo-img results-logo" src="../../assets/icon.png" alt="VANTOR">' +
+      '<form class="home-search results-search" id="results-form">' +
+        '<span class="search-ico">&#128269;</span>' +
+        '<input id="results-q" value="' + esc(q) + '" placeholder="Search the web" autocomplete="off">' +
+        '<button type="submit">Search</button>' +
+      '</form>' +
+    '</div>' +
+    '<div class="search-cats results-cats">' + SEARCH_CATEGORIES.map(([id, label]) =>
+      '<button type="button" class="chip' + (id === category ? ' sel' : '') +
+      '" data-res-cat="' + id + '">' + label +
+      (id === 'maps' ? ' &#8599;' : '') + '</button>').join('') + '</div>' +
+    '<div id="results-body"><div class="res-loading">' +
+      '<div class="res-skel"></div><div class="res-skel"></div>' +
+      '<div class="res-skel"></div></div></div>' +
+    '</div>';
+  const input = page.querySelector('#results-q');
+  page.querySelector('#results-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const query = input.value.trim();
+    if (!query) { input.focus(); return; }
+    recordRecentSearch(query);
+    navigate(tab, vantorResultsUrl(query, category));
+  });
+  page.querySelectorAll('[data-res-cat]').forEach((el) =>
+    el.addEventListener('click', () => {
+      const cat = el.dataset.resCat;
+      if (cat === 'maps') { navigate(tab, searchUrl(q, 'maps')); return; }
+      if (cat !== category) navigate(tab, vantorResultsUrl(q, cat));
+    }));
+
+  const body = page.querySelector('#results-body');
+  const mine = ++resultsToken;
+  const openEngineBtn = '<button class="btn ghost" id="res-open-engine">Open in ' +
+    esc(engineName) + ' &#8599;</button>';
+  const wireCommon = () => {
+    body.querySelectorAll('img').forEach((img) =>
+      img.addEventListener('error', () => img.remove()));
+    const oe = body.querySelector('#res-open-engine');
+    if (oe) oe.addEventListener('click', () =>
+      navigate(tab, searchUrl(q, category)));
+    const addKey = body.querySelector('#res-add-key');
+    if (addKey) addKey.addEventListener('click', () =>
+      openSettingsSection(tab, 'search'));
+    body.querySelectorAll('[data-res-url]').forEach((el) =>
+      el.addEventListener('click', (e) => {
+        const url = el.dataset.resUrl;
+        if (e.ctrlKey || e.metaKey || e.button === 1) {
+          newTab({ url, private: tab.private, activate: false });
+        } else navigate(tab, url);
+      }));
+    body.querySelectorAll('[data-related]').forEach((el) =>
+      el.addEventListener('click', () => {
+        recordRecentSearch(el.dataset.related);
+        navigate(tab, vantorResultsUrl(el.dataset.related, 'all'));
+      }));
+  };
+
+  window.vantor.searchResults(q, category).then((data) => {
+    if (mine !== resultsToken || !body.isConnected) return;
+    if (!data || !data.ok) {
+      body.innerHTML = '<div class="res-note"><b>Could not load results.</b>' +
+        '<span>Check your connection, then try again.</span>' +
+        '<div class="res-note-actions"><button class="btn" id="res-retry">Try again</button>' +
+        openEngineBtn + '</div></div>';
+      body.querySelector('#res-retry').addEventListener('click', () =>
+        renderResults(page, tab));
+      wireCommon();
+      return;
+    }
+    let html = '';
+    if (data.keyError) {
+      html += '<div class="res-note warn"><b>' +
+        (data.keyError === 'invalid-key' ? 'Brave API key was rejected.'
+          : data.keyError === 'rate-limit' ? 'Brave API limit reached for now.'
+          : 'Brave Search API could not be reached.') + '</b>' +
+        '<span>Showing the limited no-key answer below. Check the key in Settings.</span>' +
+        '<div class="res-note-actions"><button class="btn ghost" id="res-add-key">Check key</button>' +
+        openEngineBtn + '</div></div>';
+    } else if (data.source === 'fallback') {
+      html += '<div class="res-note"><b>Limited results.</b>' +
+        '<span>Full line-by-line results need a free Brave Search API key ' +
+        '(ফ্রি key যোগ করলেই পুরো ফলাফল আসবে). This answer is from ' +
+        'DuckDuckGo + Wikipedia.</span>' +
+        '<div class="res-note-actions"><button class="btn" id="res-add-key">Add free key</button>' +
+        openEngineBtn + '</div></div>';
+    }
+    if (data.limited) {
+      html += '<div class="empty">' + esc(category) +
+        ' results need the free Brave API key, or open them in ' +
+        esc(engineName) + '.</div>';
+    }
+    const k = data.knowledge;
+    if (k && (k.title || k.text)) {
+      html += '<aside class="res-knowledge" data-res-url="' + esc(k.url || '') + '">' +
+        (k.image ? '<img src="' + esc(k.image) +
+          '" alt="">' : '') +
+        '<div><h2>' + esc(k.title) + '</h2><p>' + esc(k.text) + '</p>' +
+        (k.source ? '<div class="res-host">' + esc(k.source) + '</div>' : '') +
+        '</div></aside>';
+    }
+    if (category === 'images' && data.results.length) {
+      html += '<div class="res-images">' + data.results.map((r) =>
+        '<figure class="res-image" data-res-url="' + esc(r.url) + '">' +
+        '<img src="' + esc(r.image || r.thumbnail) +
+        '" alt="" loading="lazy">' +
+        '<figcaption><b>' + esc(r.title) + '</b><span>' +
+        esc(r.source || r.host) + '</span></figcaption></figure>').join('') + '</div>';
+    } else if (data.results.length) {
+      html += '<div class="res-list">' +
+        data.results.map((r) => resultCardHtml(r, category)).join('') + '</div>';
+    } else if (!data.limited) {
+      html += '<div class="empty">No results for &ldquo;' + esc(q) + '&rdquo;.</div>';
+    }
+    if (data.related && data.related.length) {
+      html += '<div class="res-related"><h2>Related searches</h2><div>' +
+        data.related.map((r) => '<button class="chip" data-related="' +
+          esc(r) + '">' + esc(r) + '</button>').join('') + '</div></div>';
+    }
+    html += '<div class="search-engine-note">' +
+      (data.source === 'brave-api'
+        ? 'VANTOR Search &middot; data: Brave Search API'
+        : 'VANTOR Search &middot; data: DuckDuckGo + Wikipedia') + '</div>';
+    body.innerHTML = html;
+    wireCommon();
+  }).catch(() => {
+    if (mine !== resultsToken || !body.isConnected) return;
+    body.innerHTML = '<div class="res-note"><b>Could not load results.</b>' +
+      '<div class="res-note-actions">' + openEngineBtn + '</div></div>';
+    wireCommon();
+  });
 }
 
 /* ---------------- extensions UI ---------------- */
@@ -1375,22 +1562,85 @@ function setRow(label, hint, controlHtml) {
 function switchHtml(key) {
   return '<button class="switch' + (settings()[key] ? ' on' : '') + '" data-setting="' + key + '"></button>';
 }
+
+function wireSearchKeySettings(page, tab) {
+  const status = page.querySelector('#api-key-status');
+  const input = page.querySelector('#api-key-input');
+  const remove = page.querySelector('#api-key-remove');
+  if (!status || !input) return;
+  const show = (st, extra) => {
+    if (!status.isConnected) return;
+    status.textContent = extra || (st && st.hasKey
+      ? (st.stored ? 'Key saved (encrypted on this PC). Full results on.'
+         : 'Key active for this run only — Windows encryption unavailable.')
+      : 'No key yet — limited results.');
+    remove.classList.toggle('hidden', !(st && st.hasKey));
+  };
+  window.vantor.searchKeyStatus().then((st) => show(st)).catch(() => show(null));
+  page.querySelector('#api-key-get').addEventListener('click', () =>
+    navigate(tab, 'https://api-dashboard.search.brave.com/'));
+  page.querySelector('#api-key-save').addEventListener('click', async () => {
+    const key = input.value.trim();
+    if (!key) { toast('Paste the API key first'); input.focus(); return; }
+    const r = await window.vantor.searchKeySet(key).catch(() => null);
+    if (r && r.ok) { input.value = ''; show(r); toast('API key saved'); }
+    else toast('Key not saved — check it and try again');
+  });
+  page.querySelector('#api-key-test').addEventListener('click', async () => {
+    status.textContent = 'Testing key…';
+    const r = await window.vantor.searchKeyTest(input.value.trim())
+      .catch(() => null);
+    if (r && r.ok) {
+      status.textContent = 'Key works — ' + r.count + ' results returned.';
+      toast('Key works');
+    } else {
+      status.textContent = r && r.error === 'invalid-key'
+        ? 'Key rejected by Brave. Copy it again from the dashboard.'
+        : r && r.error === 'rate-limit'
+          ? 'Key works but the free limit is reached for now.'
+          : r && r.error === 'no-key' ? 'Paste a key first, or save one.'
+          : 'Could not reach Brave Search API. Check connection.';
+    }
+  });
+  remove.addEventListener('click', async () => {
+    const r = await window.vantor.searchKeyClear().catch(() => null);
+    input.value = '';
+    show(r && r.ok ? r : null);
+    toast('API key removed');
+  });
+}
 function renderSettings(page, tab) {
   const s = settings();
   const engineOptions = Object.entries(ENGINES).map(([id, e]) =>
     '<option value="' + id + '"' + (s.engine === id ? ' selected' : '') + '>' + e.name + '</option>').join('');
   page.innerHTML = pageHead('Settings') +
-    '<div class="group"><h2>Search</h2>' +
+    '<div class="group" id="settings-search"><h2>Search</h2>' +
       setRow('Search engine', 'Results provider',
         '<select id="set-engine">' + engineOptions + '</select>') +
       setRow('New tab', '', '<select id="set-newtab">' +
         '<option value="search"' + (s.newTabPage !== 'home' ? ' selected' : '') + '>VANTOR Search</option>' +
         '<option value="home"' + (s.newTabPage === 'home' ? ' selected' : '') + '>Homepage</option></select>') +
       setRow('Address bar search', '', '<select id="set-search-exp">' +
-        '<option value="engine"' + (s.searchExperience !== 'vantor' ? ' selected' : '') + '>Direct results</option>' +
-        '<option value="vantor"' + (s.searchExperience === 'vantor' ? ' selected' : '') + '>VANTOR Search</option></select>') +
+        '<option value="vantor"' + (s.searchExperience === 'vantor' ? ' selected' : '') + '>VANTOR results (own UI)</option>' +
+        '<option value="engine"' + (s.searchExperience !== 'vantor' ? ' selected' : '') + '>Engine page</option></select>') +
       setRow('Search suggestions', '', switchHtml('suggestions')) +
       setRow('Suggestions in private tabs', '', switchHtml('privateSuggestions')) +
+      '<div class="set-row api-key-row"><div class="grow">' +
+        '<div class="label">Brave Search API key</div>' +
+        '<div class="hint" id="api-key-status">Checking…</div></div></div>' +
+      '<div class="api-key-box">' +
+        '<input type="password" id="api-key-input" placeholder="Paste free API key" autocomplete="off">' +
+        '<button class="btn" id="api-key-save">Save</button>' +
+        '<button class="btn ghost" id="api-key-test">Test key</button>' +
+        '<button class="btn ghost hidden" id="api-key-remove">Remove</button>' +
+      '</div>' +
+      '<div class="settings-note">Full results in VANTOR\'s own UI use the official ' +
+        'Brave Search API with your free key. Get one: ' +
+        '<button class="linklike" id="api-key-get">api-dashboard.search.brave.com</button> ' +
+        '→ sign up → create a free plan → copy the API key → paste it here. ' +
+        'ফ্রি key: ওই সাইটে অ্যাকাউন্ট খুলে free plan নিয়ে key কপি করে এখানে বসাও। ' +
+        'Without a key, results are limited (DuckDuckGo + Wikipedia). ' +
+        'The key stays on this PC, encrypted by Windows when available.</div>' +
     '</div>' +
     '<div class="group"><h2>Appearance</h2>' +
       setRow('Theme', '', '<select id="set-theme">' +
@@ -1515,6 +1765,7 @@ function renderSettings(page, tab) {
   });
   refreshExtensions(page, tab);
   wireSyncSettings(page, tab);
+  wireSearchKeySettings(page, tab);
   if (tab.settingsSection) {
     const target = page.querySelector('#settings-' + tab.settingsSection);
     if (target) setTimeout(() => target.scrollIntoView({ block: 'start' }), 30);

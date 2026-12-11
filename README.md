@@ -15,7 +15,15 @@ management, shield ad & tracker blocking, privacy controls and UI.
   Private browsing does not make you anonymous online — the UI says so.
 - **VANTOR Search**: clean branded search page with live suggestions,
   All/Images/Videos/News/Maps categories and clearable recent searches.
-  Results open on the chosen engine; VANTOR does not scrape results.
+  **Results open in VANTOR's own UI** (result cards, knowledge card,
+  related searches) — never another engine's page. Full results come
+  from the official Brave Search API with your own free key
+  (Settings → Search → Brave Search API key; stored encrypted on this
+  PC via Windows DPAPI when available). Without a key, a limited
+  DuckDuckGo Instant Answer + Wikipedia result is shown and labelled
+  as limited, with Add free key / Open in engine buttons. Maps opens
+  the chosen engine page (marked ↗). No HTML scraping, no fake
+  results. Private windows record no recent searches.
 - **Extensions**: load unpacked Chrome extension folders, enable/disable/
   remove them, use toolbar popup/options where Electron supports them.
   Normal windows only.
