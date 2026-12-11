@@ -17,9 +17,10 @@ management, shield ad & tracker blocking, privacy controls and UI.
   All/Images/Videos/News/Maps categories and clearable recent searches.
   **Results open in V browser's own UI** (result cards, knowledge card,
   related searches) — never another engine's page. Full results come
-  from the official Brave Search API with your own free key
-  (Settings → Search → Brave Search API key; stored encrypted on this
-  PC via Windows DPAPI when available). Without a key, a limited
+  from an official Search API with your own key (Settings → Search →
+  Results provider): **Tavily** (free, no card, recommended), **Serper**
+  (free credits, no card) or Brave (may require a card). Keys are stored
+  encrypted on this PC via Windows DPAPI when available. Without a key, a limited
   DuckDuckGo Instant Answer + Wikipedia result is shown and labelled
   as limited, with Add free key / Open in engine buttons. Maps opens
   the chosen engine page (marked ↗). No HTML scraping, no fake

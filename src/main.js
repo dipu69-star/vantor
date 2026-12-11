@@ -100,7 +100,8 @@ let store = {
   downloads: [], sessionTabs: [], allowlist: [], customBlock: [],
   siteSettings: {}, sitePermissions: {}, blockedTotal: 0,
   searchHistory: [], extensions: [],
-  searchApi: { keyEnc: '' }, searchUiV13: false,
+  searchApi: { provider: 'tavily', keys: { tavily: '', serper: '', brave: '' } },
+  searchUiV13: false,
   sync: { enabled: false, codeEnc: '', includeHistory: true, auto: false,
     deviceId: '', lastSyncAt: 0, lastStatus: 'Not set up', lastDirection: '' }
 };
@@ -115,7 +116,18 @@ function loadStore() {
   if (Array.isArray(store.downloads) && store.downloads.length > 200) store.downloads.length = 200;
   if (!Array.isArray(store.searchHistory)) store.searchHistory = [];
   if (!Array.isArray(store.extensions)) store.extensions = [];
-  store.searchApi = { keyEnc: '', ...(store.searchApi || {}) };
+  // Search API providers: Tavily (free, no card), Serper (free credits),
+  // Brave (may require a card). Migrate the old single Brave key.
+  {
+    const old = store.searchApi || {};
+    const keys = { tavily: '', serper: '', brave: '', ...(old.keys || {}) };
+    if (old.keyEnc && !keys.brave) keys.brave = old.keyEnc;
+    store.searchApi = {
+      provider: searchData.PROVIDERS[old.provider] ? old.provider
+        : (keys.brave ? 'brave' : 'tavily'),
+      keys
+    };
+  }
   // 1.3: results open in V browser's own UI by default (user correction).
   // One-time migration; afterwards the Settings choice is respected.
   if (!store.searchUiV13) {
@@ -1361,20 +1373,26 @@ ipcMain.handle('suggestions', (e, engine, query) =>
   isPrivateSender(e.sender) ? [] : fetchSuggestions(engine, query));
 
 /* ---------------- V browser Search results (own UI) ----------------
- * Full results come from the official Brave Search API with the user's
- * own free key. The key is stored only through OS-backed safeStorage
- * (DPAPI on Windows); without it, it lives in memory for this run and
- * Settings says so. No key: DuckDuckGo Instant Answer + Wikipedia.
+ * Full results come from an official Search API with the user's own key:
+ * Tavily (free, no card), Serper (free credits) or Brave (may require a
+ * card). Keys are stored only through OS-backed safeStorage (DPAPI on
+ * Windows); without it, a key lives in memory for this run and Settings
+ * says so. No key: DuckDuckGo Instant Answer + Wikipedia.
  * Private windows may use the key; nothing is recorded. */
-let searchKeyMemory = '';
-function readSearchKey() {
-  if (searchKeyMemory) return searchKeyMemory;
+const searchKeyMemory = {}; // provider -> key (memory only if no encryption)
+function activeProvider() {
+  return searchData.PROVIDERS[store.searchApi.provider]
+    ? store.searchApi.provider : 'tavily';
+}
+function readSearchKey(provider) {
+  const id = searchData.PROVIDERS[provider] ? provider : activeProvider();
+  if (searchKeyMemory[id]) return searchKeyMemory[id];
   try {
-    if (store.searchApi && store.searchApi.keyEnc &&
-        safeStorage.isEncryptionAvailable()) {
-      searchKeyMemory = safeStorage.decryptString(
-        Buffer.from(store.searchApi.keyEnc, 'base64'));
-      return searchKeyMemory;
+    const enc = store.searchApi.keys && store.searchApi.keys[id];
+    if (enc && safeStorage.isEncryptionAvailable()) {
+      searchKeyMemory[id] = safeStorage.decryptString(
+        Buffer.from(enc, 'base64'));
+      return searchKeyMemory[id];
     }
   } catch (e) { crashLog('search-key-read', e); }
   return '';
@@ -1382,10 +1400,17 @@ function readSearchKey() {
 function searchKeyStatus() {
   let encryption = false;
   try { encryption = safeStorage.isEncryptionAvailable(); } catch (e) { /* ignore */ }
+  const providers = {};
+  for (const id of Object.keys(searchData.PROVIDERS)) {
+    providers[id] = {
+      hasKey: !!readSearchKey(id),
+      stored: !!(store.searchApi.keys && store.searchApi.keys[id])
+    };
+  }
+  const provider = activeProvider();
   return {
-    hasKey: !!readSearchKey(),
-    stored: !!(store.searchApi && store.searchApi.keyEnc),
-    encryptionAvailable: encryption
+    provider, providers, encryptionAvailable: encryption,
+    hasKey: providers[provider].hasKey, stored: providers[provider].stored
   };
 }
 async function fetchJson(url, opts, ms) {
@@ -1395,8 +1420,41 @@ async function fetchJson(url, opts, ms) {
   try { json = JSON.parse(text); } catch (e) { /* non-JSON */ }
   return { ok: res.ok, status: res.status, json };
 }
-async function braveSearch(key, query, category) {
-  const r = await fetchJson(searchData.braveEndpoint(category, query), {
+async function providerSearch(provider, key, query, category) {
+  let r;
+  if (provider === 'tavily') {
+    const req = searchData.tavilyRequest(query, category);
+    r = await fetchJson(req.url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json', Accept: 'application/json',
+        Authorization: 'Bearer ' + key
+      },
+      body: JSON.stringify(req.body)
+    }, 12000);
+    if (!r.ok) {
+      const err = new Error('Tavily API error ' + r.status);
+      err.status = r.status; throw err;
+    }
+    return searchData.normalizeTavily(r.json, category);
+  }
+  if (provider === 'serper') {
+    const req = searchData.serperRequest(query, category);
+    r = await fetchJson(req.url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json', Accept: 'application/json',
+        'X-API-KEY': key
+      },
+      body: JSON.stringify(req.body)
+    }, 12000);
+    if (!r.ok) {
+      const err = new Error('Serper API error ' + r.status);
+      err.status = r.status; throw err;
+    }
+    return searchData.normalizeSerper(r.json, category);
+  }
+  r = await fetchJson(searchData.braveEndpoint(category, query), {
     headers: {
       Accept: 'application/json',
       'Accept-Encoding': 'gzip',
@@ -1433,24 +1491,28 @@ async function runSearch(query, category, isPrivate) {
   const q = String(query || '').trim().slice(0, 400);
   const cat = searchData.CATEGORIES.includes(category) ? category : 'all';
   if (!q) return { ok: false, error: 'empty' };
-  const key = readSearchKey();
+  const provider = activeProvider();
+  const providerName = searchData.PROVIDERS[provider].name;
+  const key = readSearchKey(provider);
   const relatedAllowed = !isPrivate || !!store.settings.privateSuggestions;
   const relatedP = relatedAllowed
     ? fetchSuggestions('brave', q).catch(() => []) : Promise.resolve([]);
-  if (key) {
+  if (key && searchData.providerSupports(provider, cat)) {
     try {
-      const data = await braveSearch(key, q, cat);
+      const data = await providerSearch(provider, key, q, cat);
       const sug = await relatedP;
       const related = [...new Set([...(data.related || []), ...sug])]
         .filter((x) => x.toLowerCase() !== q.toLowerCase()).slice(0, 8);
-      return { ok: true, source: 'brave-api', category: cat, query: q,
+      return { ok: true, source: provider + '-api', provider, providerName,
+        category: cat, query: q,
         knowledge: data.knowledge, results: data.results, related };
     } catch (e) {
       // Honest degradation: say the key/API failed, still show the
       // no-key answer instead of a blank page.
       const data = cat === 'all' ? await fallbackSearch(q)
         : { knowledge: null, results: [] };
-      return { ok: true, source: 'fallback', category: cat, query: q,
+      return { ok: true, source: 'fallback', provider, providerName,
+        category: cat, query: q,
         knowledge: data.knowledge, results: data.results,
         related: (await relatedP).slice(0, 8),
         keyError: e.status === 401 || e.status === 403 ? 'invalid-key'
@@ -1458,12 +1520,14 @@ async function runSearch(query, category, isPrivate) {
     }
   }
   if (cat !== 'all') {
-    return { ok: true, source: 'fallback', category: cat, query: q,
+    return { ok: true, source: 'fallback', provider, providerName,
+      category: cat, query: q,
       knowledge: null, results: [], related: (await relatedP).slice(0, 8),
-      limited: true };
+      limited: true, unsupported: !!key };
   }
   const data = await fallbackSearch(q);
-  return { ok: true, source: 'fallback', category: cat, query: q,
+  return { ok: true, source: 'fallback', provider, providerName,
+    category: cat, query: q,
     knowledge: data.knowledge, results: data.results,
     related: (await relatedP).slice(0, 8) };
 }
@@ -1471,33 +1535,47 @@ ipcMain.handle('search-results', (e, query, category) =>
   runSearch(query, category, isPrivateSender(e.sender))
     .catch(() => ({ ok: false, error: 'network' })));
 ipcMain.handle('search-key-status', () => searchKeyStatus());
-ipcMain.handle('search-key-set', (e, key) => {
+ipcMain.handle('search-provider-set', (e, provider) => {
   if (isPrivateSender(e.sender)) return { ok: false, error: 'private' };
+  if (!searchData.PROVIDERS[provider]) return { ok: false, error: 'provider' };
+  store.searchApi.provider = provider;
+  saveStore();
+  return { ok: true, ...searchKeyStatus() };
+});
+ipcMain.handle('search-key-set', (e, provider, key) => {
+  if (isPrivateSender(e.sender)) return { ok: false, error: 'private' };
+  // Back-compat: old callers passed only the key (Brave).
+  if (key === undefined) { key = provider; provider = 'brave'; }
+  if (!searchData.PROVIDERS[provider]) return { ok: false, error: 'provider' };
   const raw = String(key || '').trim();
-  if (raw.length < 10 || raw.length > 200) return { ok: false, error: 'format' };
-  searchKeyMemory = raw;
-  store.searchApi.keyEnc = '';
+  if (raw.length < 10 || raw.length > 300) return { ok: false, error: 'format' };
+  searchKeyMemory[provider] = raw;
+  store.searchApi.keys[provider] = '';
   try {
     if (safeStorage.isEncryptionAvailable()) {
-      store.searchApi.keyEnc = safeStorage.encryptString(raw).toString('base64');
+      store.searchApi.keys[provider] =
+        safeStorage.encryptString(raw).toString('base64');
     }
   } catch (err) { crashLog('search-key-store', err); }
   saveStore();
   return { ok: true, ...searchKeyStatus() };
 });
-ipcMain.handle('search-key-clear', (e) => {
+ipcMain.handle('search-key-clear', (e, provider) => {
   if (isPrivateSender(e.sender)) return { ok: false, error: 'private' };
-  searchKeyMemory = '';
-  store.searchApi.keyEnc = '';
+  const id = searchData.PROVIDERS[provider] ? provider : activeProvider();
+  delete searchKeyMemory[id];
+  store.searchApi.keys[id] = '';
   saveStore();
   return { ok: true, ...searchKeyStatus() };
 });
-ipcMain.handle('search-key-test', async (e, key) => {
+ipcMain.handle('search-key-test', async (e, provider, key) => {
   if (isPrivateSender(e.sender)) return { ok: false, error: 'private' };
-  const raw = String(key || '').trim() || readSearchKey();
+  if (key === undefined) { key = provider; provider = 'brave'; }
+  if (!searchData.PROVIDERS[provider]) return { ok: false, error: 'provider' };
+  const raw = String(key || '').trim() || readSearchKey(provider);
   if (!raw) return { ok: false, error: 'no-key' };
   try {
-    const data = await braveSearch(raw, 'V browser browser', 'all');
+    const data = await providerSearch(provider, raw, 'V browser browser', 'all');
     return { ok: true, count: data.results.length };
   } catch (err) {
     return { ok: false, error: err.status === 401 || err.status === 403

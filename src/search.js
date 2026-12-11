@@ -1,7 +1,8 @@
 'use strict';
 /* V browser Search data layer.
  * Results are rendered in V browser's own UI. Data comes only from official
- * APIs: Brave Search API (user's own free key) for full results, or
+ * APIs with the user's own key for full results — Tavily (free, no card),
+ * Serper (free credits, no card) or Brave (may require a card) — or
  * DuckDuckGo Instant Answer + Wikipedia (no key) for a limited answer.
  * No HTML scraping, no invented results. Pure normalizers live here so
  * they can be unit-tested without Electron; main.js does the fetching. */
@@ -121,6 +122,134 @@ function normalizeBrave(root, category) {
   return out;
 }
 
+
+/* ---- Search API providers (user's own key) ---- */
+const PROVIDERS = {
+  tavily: { name: 'Tavily', categories: ['all', 'images', 'news'] },
+  serper: { name: 'Serper', categories: ['all', 'images', 'videos', 'news'] },
+  brave: { name: 'Brave Search API', categories: ['all', 'images', 'videos', 'news'] }
+};
+function providerSupports(provider, category) {
+  const p = PROVIDERS[provider];
+  return !!p && p.categories.includes(category);
+}
+
+/* Tavily: POST https://api.tavily.com/search, Bearer key.
+ * Free tier needs no card. No native video search. */
+function tavilyRequest(query, category) {
+  const body = {
+    query, search_depth: 'basic', max_results: 20,
+    include_answer: category === 'all',
+    include_images: category === 'images',
+    topic: category === 'news' ? 'news' : 'general'
+  };
+  return { url: 'https://api.tavily.com/search', body };
+}
+function normalizeTavily(root, category) {
+  const out = { knowledge: null, results: [], related: [] };
+  if (!root || typeof root !== 'object') return out;
+  if (category === 'images') {
+    const imgs = Array.isArray(root.images) ? root.images : [];
+    out.results = imgs.map((im) => {
+      const image = cleanUrl(typeof im === 'string' ? im : im && im.url);
+      if (!image) return null;
+      return {
+        title: stripHtml(im && im.description) || hostOf(image),
+        url: image, image, site: hostOf(image), host: hostOf(image),
+        source: hostOf(image), favicon: faviconOf(image),
+        snippet: '', thumbnail: image, age: ''
+      };
+    }).filter(Boolean);
+    return out;
+  }
+  const list = Array.isArray(root.results) ? root.results : [];
+  out.results = list.map((r) => {
+    if (!r || typeof r !== 'object') return null;
+    const url = cleanUrl(r.url);
+    if (!url) return null;
+    return {
+      title: stripHtml(r.title) || hostOf(url), url,
+      site: hostOf(url), host: hostOf(url), favicon: faviconOf(url),
+      snippet: stripHtml(r.content), thumbnail: '',
+      age: stripHtml(r.published_date || '')
+    };
+  }).filter(Boolean);
+  if (category === 'all' && root.answer) {
+    out.knowledge = {
+      title: 'Answer', text: stripHtml(root.answer), url: '',
+      image: '', source: 'Tavily'
+    };
+  }
+  return out;
+}
+
+/* Serper: POST https://google.serper.dev/{search,images,videos,news},
+ * X-API-KEY header. Free credits, no card to start. */
+function serperRequest(query, category) {
+  const path = category === 'images' ? 'images'
+    : category === 'videos' ? 'videos'
+    : category === 'news' ? 'news' : 'search';
+  return {
+    url: 'https://google.serper.dev/' + path,
+    body: { q: query, num: 20 }
+  };
+}
+function serperResult(r, category) {
+  if (!r || typeof r !== 'object') return null;
+  if (category === 'images') {
+    const image = cleanUrl(r.imageUrl);
+    const url = cleanUrl(r.link) || image;
+    if (!url || !image) return null;
+    return {
+      title: stripHtml(r.title) || hostOf(url), url, image,
+      site: stripHtml(r.source) || hostOf(url), host: hostOf(url),
+      source: stripHtml(r.source) || hostOf(url),
+      favicon: faviconOf(url), snippet: '', thumbnail: image, age: ''
+    };
+  }
+  const url = cleanUrl(r.link);
+  if (!url) return null;
+  const out = {
+    title: stripHtml(r.title) || hostOf(url), url,
+    site: stripHtml(r.source) || hostOf(url), host: hostOf(url),
+    favicon: faviconOf(url), snippet: stripHtml(r.snippet),
+    thumbnail: cleanUrl(r.imageUrl), age: stripHtml(r.date || '')
+  };
+  if (category === 'videos') {
+    out.duration = stripHtml(r.duration || '');
+    out.views = '';
+  }
+  return out;
+}
+function normalizeSerper(root, category) {
+  const out = { knowledge: null, results: [], related: [] };
+  if (!root || typeof root !== 'object') return out;
+  const list = category === 'images' ? root.images
+    : category === 'videos' ? root.videos
+    : category === 'news' ? root.news : root.organic;
+  out.results = (Array.isArray(list) ? list : [])
+    .map((r) => serperResult(r, category)).filter(Boolean);
+  if (category === 'all') {
+    const kg = root.knowledgeGraph;
+    if (kg && (kg.title || kg.description)) {
+      out.knowledge = {
+        title: stripHtml(kg.title), text: stripHtml(kg.description),
+        url: cleanUrl(kg.website), image: cleanUrl(kg.imageUrl),
+        source: hostOf(kg.website || '') || 'Google'
+      };
+    }
+    if (Array.isArray(root.relatedSearches)) {
+      out.related = root.relatedSearches
+        .map((r) => stripHtml(r && r.query)).filter(Boolean).slice(0, 6);
+    }
+    if (!out.related.length && Array.isArray(root.peopleAlsoAsk)) {
+      out.related = root.peopleAlsoAsk
+        .map((r) => stripHtml(r && r.question)).filter(Boolean).slice(0, 6);
+    }
+  }
+  return out;
+}
+
 /* ---- No-key fallback: DuckDuckGo Instant Answer + Wikipedia ---- */
 function ddgEndpoint(query) {
   return 'https://api.duckduckgo.com/?q=' + encodeURIComponent(query) +
@@ -229,7 +358,9 @@ function normalizeFallback(ddg, wikiOpen, wikiSummary) {
 }
 
 module.exports = {
-  CATEGORIES, stripHtml, hostOf, braveEndpoint, normalizeBrave,
+  CATEGORIES, PROVIDERS, providerSupports, stripHtml, hostOf,
+  braveEndpoint, normalizeBrave, tavilyRequest, normalizeTavily,
+  serperRequest, normalizeSerper,
   ddgEndpoint, wikiLang, wikiSearchEndpoint, wikiSummaryEndpoint,
   normalizeFallback
 };

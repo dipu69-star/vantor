@@ -1204,8 +1204,9 @@ function renderSearch(page, tab) {
 
 /* ---------------- V browser Search results (own UI) ----------------
  * Line-by-line results in V browser's own design — never another engine's
- * page. Data: Brave Search API with the user's free key, else the
- * limited DuckDuckGo + Wikipedia answer, labelled honestly. */
+ * page. Data: Tavily / Serper / Brave Search API with the user's own key
+ * (Tavily and Serper need no card), else the limited DuckDuckGo +
+ * Wikipedia answer, labelled honestly. */
 let resultsToken = 0;
 function resultCardHtml(r, category) {
   const thumb = r.thumbnail
@@ -1306,25 +1307,30 @@ function renderResults(page, tab) {
       return;
     }
     let html = '';
+    const providerName = data.providerName || 'Search API';
     if (data.keyError) {
       html += '<div class="res-note warn"><b>' +
-        (data.keyError === 'invalid-key' ? 'Brave API key was rejected.'
-          : data.keyError === 'rate-limit' ? 'Brave API limit reached for now.'
-          : 'Brave Search API could not be reached.') + '</b>' +
+        (data.keyError === 'invalid-key' ? providerName + ' key was rejected.'
+          : data.keyError === 'rate-limit' ? providerName + ' limit reached for now.'
+          : providerName + ' could not be reached.') + '</b>' +
         '<span>Showing the limited no-key answer below. Check the key in Settings.</span>' +
         '<div class="res-note-actions"><button class="btn ghost" id="res-add-key">Check key</button>' +
         openEngineBtn + '</div></div>';
     } else if (data.source === 'fallback') {
       html += '<div class="res-note"><b>Limited results.</b>' +
-        '<span>Full line-by-line results need a free Brave Search API key ' +
-        '(ফ্রি key যোগ করলেই পুরো ফলাফল আসবে). This answer is from ' +
+        '<span>Full line-by-line results need a free search API key — ' +
+        'Tavily and Serper need no card ' +
+        '(কার্ড ছাড়াই ফ্রি key যোগ করলেই পুরো ফলাফল আসবে). This answer is from ' +
         'DuckDuckGo + Wikipedia.</span>' +
         '<div class="res-note-actions"><button class="btn" id="res-add-key">Add free key</button>' +
         openEngineBtn + '</div></div>';
     }
     if (data.limited) {
       html += '<div class="empty">' + esc(category) +
-        ' results need the free Brave API key, or open them in ' +
+        (data.unsupported
+          ? ' results are not offered by ' + esc(providerName) +
+            ' — switch provider in Settings, or open them in '
+          : ' results need a free search API key, or open them in ') +
         esc(engineName) + '.</div>';
     }
     const k = data.knowledge;
@@ -1355,8 +1361,8 @@ function renderResults(page, tab) {
           esc(r) + '">' + esc(r) + '</button>').join('') + '</div></div>';
     }
     html += '<div class="search-engine-note">' +
-      (data.source === 'brave-api'
-        ? 'V browser Search &middot; data: Brave Search API'
+      (data.source && data.source.endsWith('-api')
+        ? 'V browser Search &middot; data: ' + esc(providerName)
         : 'V browser Search &middot; data: DuckDuckGo + Wikipedia') + '</div>';
     body.innerHTML = html;
     wireCommon();
@@ -1563,47 +1569,109 @@ function switchHtml(key) {
   return '<button class="switch' + (settings()[key] ? ' on' : '') + '" data-setting="' + key + '"></button>';
 }
 
+const SEARCH_PROVIDERS = {
+  tavily: {
+    name: 'Tavily — free, no card (recommended)',
+    short: 'Tavily', url: 'https://app.tavily.com',
+    site: 'app.tavily.com',
+    steps: 'Sign up with your email (no card), copy the API key from the ' +
+      'dashboard, paste it here. Free plan: 1,000 searches/month.',
+    stepsBn: 'কার্ড লাগবে না: app.tavily.com-এ ইমেইল দিয়ে অ্যাকাউন্ট খুলে ' +
+      'dashboard থেকে API key কপি করে এখানে বসাও। মাসে ১,০০০ সার্চ ফ্রি।'
+  },
+  serper: {
+    name: 'Serper — free credits, no card',
+    short: 'Serper', url: 'https://serper.dev',
+    site: 'serper.dev',
+    steps: 'Sign up with your email (no card), copy the API key from the ' +
+      'dashboard, paste it here. Starts with free credits.',
+    stepsBn: 'কার্ড লাগবে না: serper.dev-এ ইমেইল দিয়ে অ্যাকাউন্ট খুলে ' +
+      'dashboard থেকে API key কপি করে এখানে বসাও। শুরুতে ফ্রি ক্রেডিট থাকে।'
+  },
+  brave: {
+    name: 'Brave Search API — may require a card',
+    short: 'Brave Search API', url: 'https://api-dashboard.search.brave.com/',
+    site: 'api-dashboard.search.brave.com',
+    steps: 'Sign up, activate a plan (Brave may ask for a card), copy the ' +
+      'API key, paste it here.',
+    stepsBn: 'অ্যাকাউন্ট খুলে plan চালু করে key কপি করে এখানে বসাও। ' +
+      'Brave কার্ড চাইতে পারে — কার্ড না থাকলে Tavily বা Serper নাও।'
+  }
+};
 function wireSearchKeySettings(page, tab) {
   const status = page.querySelector('#api-key-status');
   const input = page.querySelector('#api-key-input');
   const remove = page.querySelector('#api-key-remove');
-  if (!status || !input) return;
+  const select = page.querySelector('#api-provider');
+  const note = page.querySelector('#api-provider-note');
+  const label = page.querySelector('#api-key-label');
+  if (!status || !input || !select) return;
+  let provider = select.value;
+  const paint = () => {
+    const meta = SEARCH_PROVIDERS[provider];
+    if (label) label.textContent = meta.short + ' API key';
+    if (note) {
+      note.innerHTML = 'Full results in V browser\'s own UI use the official ' +
+        esc(meta.short) + ' API with your own key. Get one: ' +
+        '<button class="linklike" id="api-key-get">' + esc(meta.site) + '</button> — ' +
+        esc(meta.steps) + ' ' + esc(meta.stepsBn) +
+        ' Without a key, results are limited (DuckDuckGo + Wikipedia). ' +
+        'The key stays on this PC, encrypted by Windows when available.';
+      const get = note.querySelector('#api-key-get');
+      if (get) get.addEventListener('click', () => navigate(tab, meta.url));
+    }
+  };
   const show = (st, extra) => {
     if (!status.isConnected) return;
-    status.textContent = extra || (st && st.hasKey
-      ? (st.stored ? 'Key saved (encrypted on this PC). Full results on.'
+    const mine = st && st.providers ? st.providers[provider] : null;
+    status.textContent = extra || (mine && mine.hasKey
+      ? (mine.stored ? 'Key saved (encrypted on this PC). Full results on.'
          : 'Key active for this run only — Windows encryption unavailable.')
-      : 'No key yet — limited results.');
-    remove.classList.toggle('hidden', !(st && st.hasKey));
+      : 'No ' + SEARCH_PROVIDERS[provider].short +
+        ' key yet — limited results.');
+    remove.classList.toggle('hidden', !(mine && mine.hasKey));
   };
-  window.vantor.searchKeyStatus().then((st) => show(st)).catch(() => show(null));
-  page.querySelector('#api-key-get').addEventListener('click', () =>
-    navigate(tab, 'https://api-dashboard.search.brave.com/'));
+  const refresh = () => window.vantor.searchKeyStatus()
+    .then((st) => {
+      if (st && st.provider && SEARCH_PROVIDERS[st.provider]) {
+        provider = st.provider; select.value = provider; paint();
+      }
+      show(st);
+    }).catch(() => show(null));
+  paint();
+  refresh();
+  select.addEventListener('change', async () => {
+    provider = select.value; input.value = ''; paint();
+    const r = await window.vantor.searchProviderSet(provider).catch(() => null);
+    show(r && r.ok ? r : null);
+    toast('Search provider: ' + SEARCH_PROVIDERS[provider].short);
+  });
   page.querySelector('#api-key-save').addEventListener('click', async () => {
     const key = input.value.trim();
     if (!key) { toast('Paste the API key first'); input.focus(); return; }
-    const r = await window.vantor.searchKeySet(key).catch(() => null);
+    const r = await window.vantor.searchKeySet(provider, key).catch(() => null);
     if (r && r.ok) { input.value = ''; show(r); toast('API key saved'); }
     else toast('Key not saved — check it and try again');
   });
   page.querySelector('#api-key-test').addEventListener('click', async () => {
     status.textContent = 'Testing key…';
-    const r = await window.vantor.searchKeyTest(input.value.trim())
+    const r = await window.vantor.searchKeyTest(provider, input.value.trim())
       .catch(() => null);
     if (r && r.ok) {
       status.textContent = 'Key works — ' + r.count + ' results returned.';
       toast('Key works');
     } else {
+      const name = SEARCH_PROVIDERS[provider].short;
       status.textContent = r && r.error === 'invalid-key'
-        ? 'Key rejected by Brave. Copy it again from the dashboard.'
+        ? 'Key rejected by ' + name + '. Copy it again from the dashboard.'
         : r && r.error === 'rate-limit'
           ? 'Key works but the free limit is reached for now.'
           : r && r.error === 'no-key' ? 'Paste a key first, or save one.'
-          : 'Could not reach Brave Search API. Check connection.';
+          : 'Could not reach ' + name + '. Check connection.';
     }
   });
   remove.addEventListener('click', async () => {
-    const r = await window.vantor.searchKeyClear().catch(() => null);
+    const r = await window.vantor.searchKeyClear(provider).catch(() => null);
     input.value = '';
     show(r && r.ok ? r : null);
     toast('API key removed');
@@ -1625,8 +1693,13 @@ function renderSettings(page, tab) {
         '<option value="engine"' + (s.searchExperience !== 'vantor' ? ' selected' : '') + '>Engine page</option></select>') +
       setRow('Search suggestions', '', switchHtml('suggestions')) +
       setRow('Suggestions in private tabs', '', switchHtml('privateSuggestions')) +
+      setRow('Results provider', 'For full results in own UI',
+        '<select id="api-provider">' +
+        Object.entries(SEARCH_PROVIDERS).map(([id, m]) =>
+          '<option value="' + id + '">' + m.name + '</option>').join('') +
+        '</select>') +
       '<div class="set-row api-key-row"><div class="grow">' +
-        '<div class="label">Brave Search API key</div>' +
+        '<div class="label" id="api-key-label">Tavily API key</div>' +
         '<div class="hint" id="api-key-status">Checking…</div></div></div>' +
       '<div class="api-key-box">' +
         '<input type="password" id="api-key-input" placeholder="Paste free API key" autocomplete="off">' +
@@ -1634,13 +1707,7 @@ function renderSettings(page, tab) {
         '<button class="btn ghost" id="api-key-test">Test key</button>' +
         '<button class="btn ghost hidden" id="api-key-remove">Remove</button>' +
       '</div>' +
-      '<div class="settings-note">Full results in V browser\'s own UI use the official ' +
-        'Brave Search API with your free key. Get one: ' +
-        '<button class="linklike" id="api-key-get">api-dashboard.search.brave.com</button> ' +
-        '→ sign up → create a free plan → copy the API key → paste it here. ' +
-        'ফ্রি key: ওই সাইটে অ্যাকাউন্ট খুলে free plan নিয়ে key কপি করে এখানে বসাও। ' +
-        'Without a key, results are limited (DuckDuckGo + Wikipedia). ' +
-        'The key stays on this PC, encrypted by Windows when available.</div>' +
+      '<div class="settings-note" id="api-provider-note"></div>' +
     '</div>' +
     '<div class="group"><h2>Appearance</h2>' +
       setRow('Theme', '', '<select id="set-theme">' +
