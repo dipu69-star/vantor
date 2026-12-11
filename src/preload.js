@@ -25,5 +25,6 @@ contextBridge.exposeInMainWorld('vantor', {
   vaultDelete: (index) => ipcRenderer.invoke('vault-delete', index),
   onBlocked: (fn) => ipcRenderer.on('blocked', (e, data) => fn(data)),
   onDownload: (fn) => ipcRenderer.on('download', (e, data) => fn(data)),
-  onOpenTab: (fn) => ipcRenderer.on('open-tab', (e, data) => fn(data))
+  onOpenTab: (fn) => ipcRenderer.on('open-tab', (e, data) => fn(data)),
+  onTabCrashed: (fn) => ipcRenderer.on('tab-crashed', (e, data) => fn(data))
 });

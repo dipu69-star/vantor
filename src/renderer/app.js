@@ -37,9 +37,40 @@ let closedTabs = [];
 
 const settings = () => S.settings;
 const activeTab = () => tabs.find((t) => t.id === activeId);
+// persist() ships the whole state (history can be thousands of entries)
+// over IPC. It used to run on every navigation, title change, download
+// progress tick and notes keystroke — a self-inflicted flood that froze
+// the chrome. Debounce it; flush on unload.
+let persistTimer = null;
 function persist() {
+  clearTimeout(persistTimer);
+  persistTimer = setTimeout(persistNow, 500);
+}
+function persistNow() {
+  clearTimeout(persistTimer); persistTimer = null;
+  if (!S) return;
   S.sessionTabs = tabs.filter((t) => !t.private && !t.internal).map((t) => t.url);
-  window.vantor.saveState(S);
+  try { window.vantor.saveState(S); } catch (e) { /* main gone */ }
+}
+window.addEventListener('beforeunload', persistNow);
+
+// Coalesce chrome re-renders into one animation frame. Tab events
+// (title, favicon, loading, in-page navigation) can fire in bursts;
+// rebuilding the tab strip + bookmark bar for each one janked badly.
+let chromeQueued = false;
+let tabsQueued = false;
+function scheduleChrome() {
+  if (chromeQueued) return;
+  chromeQueued = true;
+  requestAnimationFrame(() => {
+    chromeQueued = false;
+    if (tabsQueued) { tabsQueued = false; renderTabs(); }
+    syncChrome();
+  });
+}
+function scheduleTabs() {
+  tabsQueued = true;
+  scheduleChrome();
 }
 function toast(msg) {
   const el = $('toast'); el.textContent = msg; el.classList.remove('hidden');
@@ -90,11 +121,14 @@ function setSiteSetting(host, key, value) {
 /* ---------------- tabs ---------------- */
 function newTab(opts = {}) {
   const tab = {
-    id: ++tabSeq, title: opts.private ? 'Private tab' : 'New tab',
+    id: ++tabSeq, title: opts.private ? 'Private tab' : (opts.lazy && opts.url ? (hostOf(opts.url) || 'Tab') : 'New tab'),
     url: opts.url || 'vantor://home', favicon: '', private: !!opts.private,
     internal: null, webview: null, blocked: 0, zoom: settings().textSize / 100,
     desktopUA: !!settings().desktopDefault, loading: false, canBack: false, canForward: false,
-    pinned: !!opts.pinned, muted: false, splitWith: null
+    pinned: !!opts.pinned, muted: false, splitWith: null,
+    // Restored/background tabs stay unloaded until first opened, so
+    // startup doesn't spin up a dozen live webviews at once (OOM/jank).
+    lazy: !!opts.lazy, pending: false
   };
   tabs.push(tab);
   if (opts.activate !== false) activeId = tab.id;
@@ -117,7 +151,16 @@ function closeTab(id) {
   if (activeId === id) activeId = tabs[Math.min(i, tabs.length - 1)].id;
   renderTabs(); syncChrome(); persist();
 }
-function activateTab(id) { activeId = id; renderTabs(); syncChrome(); }
+function activateTab(id) {
+  activeId = id;
+  const tab = activeTab();
+  if (tab && tab.pending) {
+    tab.pending = false; tab.lazy = false;
+    const wv = ensureWebview(tab);
+    if (wv.getAttribute('src') !== tab.url) wv.setAttribute('src', tab.url);
+  }
+  renderTabs(); syncChrome();
+}
 
 function ensureWebview(tab) {
   if (tab.webview) return tab.webview;
@@ -140,16 +183,18 @@ function wireWebview(tab, wv) {
     if (tab.desktopUA) { try { wv.setUserAgent(MOBILE_UA); } catch (e) { /* ignore */ } }
     injectCosmetic(tab);
   });
-  wv.addEventListener('did-start-loading', () => { tab.loading = true; tab.blocked = 0; syncChrome(); });
-  wv.addEventListener('did-stop-loading', () => { tab.loading = false; syncChrome(); });
+  wv.addEventListener('did-start-loading', () => { tab.loading = true; tab.blocked = 0; scheduleChrome(); });
+  wv.addEventListener('did-stop-loading', () => { tab.loading = false; scheduleChrome(); });
   wv.addEventListener('did-navigate', (e) => onNavigated(tab, e.url));
   wv.addEventListener('did-navigate-in-page', (e) => { if (e.isMainFrame) onNavigated(tab, e.url, true); });
   wv.addEventListener('page-title-updated', (e) => {
-    tab.title = e.title || tab.title; renderTabs();
-    if (!tab.private) recordHistory(tab.url, tab.title);
+    if (e.title && e.title !== tab.title) {
+      tab.title = e.title; scheduleTabs();
+      if (!tab.private) recordHistory(tab.url, tab.title);
+    }
   });
   wv.addEventListener('page-favicon-updated', (e) => {
-    if (e.favicons && e.favicons[0]) { tab.favicon = e.favicons[0]; renderTabs(); }
+    if (e.favicons && e.favicons[0] && e.favicons[0] !== tab.favicon) { tab.favicon = e.favicons[0]; scheduleTabs(); }
   });
   wv.addEventListener('did-fail-load', (e) => {
     if (e.errorCode === -3 || !e.isMainFrame) return; // aborted
@@ -171,12 +216,20 @@ function wireWebview(tab, wv) {
 }
 function onNavigated(tab, url, inPage) {
   if (!url || url === 'about:blank') return;
+  // SPA sites fire in-page navigation constantly; ignore no-ops.
+  if (inPage && url === tab.url && !tab.internal) {
+    try {
+      tab.canBack = tab.webview.canGoBack(); tab.canForward = tab.webview.canGoForward();
+    } catch (e) { /* not ready */ }
+    if (tab.id === activeId) scheduleChrome();
+    return;
+  }
   tab.url = url; tab.internal = null;
   try {
     tab.canBack = tab.webview.canGoBack(); tab.canForward = tab.webview.canGoForward();
   } catch (e) { /* not ready */ }
   if (!tab.private && /^https?:/.test(url)) recordHistory(url, tab.title);
-  renderTabs(); syncChrome(); persist();
+  scheduleTabs(); persist();
   if (!inPage) injectCosmetic(tab);
 }
 function recordHistory(url, title) {
@@ -213,9 +266,14 @@ function navigate(tab, input, replace) {
     if (tab.id === activeId) renderPage();
   } else {
     tab.internal = null; tab.url = url;
-    const wv = ensureWebview(tab);
-    if (wv.getAttribute('src') !== url) wv.setAttribute('src', url);
-    else if (!replace) { try { wv.loadURL(url); } catch (e) { wv.setAttribute('src', url); } }
+    if (tab.lazy && tab.id !== activeId) {
+      tab.pending = true; // load on first activation, not now
+    } else {
+      tab.pending = false;
+      const wv = ensureWebview(tab);
+      if (wv.getAttribute('src') !== url) wv.setAttribute('src', url);
+      else if (!replace) { try { wv.loadURL(url); } catch (e) { wv.setAttribute('src', url); } }
+    }
   }
   renderTabs(); syncChrome(); persist();
 }
@@ -550,15 +608,22 @@ function renderPage() {
 function renderError(page, tab) {
   const info = tab.errorInfo || {};
   page.innerHTML = '<div class="page-inner" style="max-width:560px;padding-top:8vh">' +
-    '<h1 style="font-size:26px;margin:0 0 10px">This page could not be loaded</h1>' +
+    '<h1 style="font-size:26px;margin:0 0 10px">' +
+    (info.crashed ? 'This tab crashed' : 'This page could not be loaded') + '</h1>' +
     '<p style="color:var(--muted);line-height:1.6;word-break:break-all">' + esc(info.url || tab.url) + '</p>' +
-    '<p style="color:var(--muted);line-height:1.6">Check your connection and the address, then try again.' +
+    '<p style="color:var(--muted);line-height:1.6">' +
+    (info.crashed
+      ? 'The page ran out of memory or hit a graphics problem and was stopped. ' +
+        'VANTOR itself is fine — reload the tab to continue.'
+      : 'Check your connection and the address, then try again.') +
     (info.desc ? ' (' + esc(info.desc) + (info.code ? ', ' + esc(info.code) : '') + ')' : '') + '</p>' +
     '<div style="display:flex;gap:10px;margin-top:18px">' +
-    '<button class="btn" id="err-retry">Try again</button>' +
+    '<button class="btn" id="err-retry">' + (info.crashed ? 'Reload tab' : 'Try again') + '</button>' +
     '<button class="btn ghost" id="err-home">Go to homepage</button></div></div>';
   page.querySelector('#err-retry').addEventListener('click', () => {
+    const crashed = info.crashed;
     tab.internal = null; tab.errorInfo = null; renderedPageKey = '';
+    if (crashed && tab.webview) { tab.webview.remove(); tab.webview = null; tab.webContentsId = null; }
     const wv = ensureWebview(tab);
     try { wv.loadURL(tab.url); } catch (e) { wv.setAttribute('src', tab.url); }
     renderTabs(); syncChrome();
@@ -876,6 +941,7 @@ function renderSettings(page, tab) {
       setRow('Bookmarks bar', 'Show under the address bar', switchHtml('bookmarkBar')) +
       setRow('Sidebar', 'Quick tools and notes', switchHtml('sidebar')) +
       setRow('Force dark mode for web pages', 'Darken bright sites; per-site in shield', switchHtml('forceDarkPages')) +
+      setRow('Hardware acceleration', 'Uses the graphics chip; turn off if VANTOR crashes (applies after restart)', switchHtml('hardwareAcceleration')) +
     '</div>' +
     '<div class="group"><h2>Ad &amp; tracker blocking</h2>' +
       setRow('Shield blocking', blocklistSize + ' bundled domains + custom list', switchHtml('adBlock')) +
@@ -946,6 +1012,7 @@ function renderSettings(page, tab) {
     if (key === 'javascript') { for (const t of tabs) if (!t.internal && t.webview) recreateWebview(t); }
     if (key === 'bookmarkBar' || key === 'sidebar') syncChrome();
     if (key === 'forceDarkPages') { for (const t of tabs) reloadTab(t); }
+    if (key === 'hardwareAcceleration') toast('Hardware acceleration ' + (s[key] ? 'on' : 'off') + ' — restart VANTOR to apply');
   }));
   page.querySelector('#reset-counter').addEventListener('click', () => {
     S.blockedTotal = 0; persist(); renderSettings(page, tab);
@@ -1061,7 +1128,7 @@ async function init() {
   const restore = settings().restoreSession && S.sessionTabs && S.sessionTabs.length;
   if (restore) {
     S.sessionTabs.slice(0, 12).forEach((url, i) =>
-      newTab({ url, activate: i === 0 }));
+      newTab({ url, activate: i === 0, lazy: i > 0 }));
   } else newTab();
 
   $('new-tab').addEventListener('click', () => newTab());
@@ -1131,9 +1198,29 @@ async function init() {
   document.querySelectorAll('[data-side]').forEach((el) =>
     el.addEventListener('click', () => renderSidebar(el.dataset.side)));
   renderSidebar('notes');
-  window.vantor.onBlocked(({ webContentsId, count }) => {
+  window.vantor.onBlocked(({ webContentsId, count, total }) => {
     const tab = tabs.find((t) => t.webContentsId === webContentsId);
-    if (tab) { tab.blocked = count; if (tab.id === activeId) syncChrome(); }
+    if (typeof total === 'number') S.blockedTotal = total;
+    if (tab) {
+      tab.blocked = count;
+      if (tab.id === activeId) {
+        // Badge only — a full syncChrome per batch is still wasteful.
+        const badge = $('shield-badge');
+        badge.textContent = tab.blocked > 99 ? '99+' : String(tab.blocked);
+        badge.classList.toggle('hidden', !tab.blocked);
+      }
+    }
+  });
+  window.vantor.onTabCrashed(({ webContentsId }) => {
+    const tab = tabs.find((t) => t.webContentsId === webContentsId);
+    if (!tab || tab.internal === 'error') return;
+    tab.loading = false;
+    tab.errorInfo = { crashed: true, url: tab.url };
+    tab.internal = 'error';
+    tab.title = 'Tab crashed';
+    renderedPageKey = '';
+    renderTabs(); syncChrome();
+    toast('A tab crashed and was stopped. Reload it to continue.');
   });
   window.vantor.onDownload((d) => {
     if (d.isPrivate) {
@@ -1150,10 +1237,16 @@ async function init() {
       if (existing >= 0) S.downloads[existing] = { ...S.downloads[existing], ...d };
       else S.downloads.unshift(d);
       if (d.state === 'completed') toast('Download finished: ' + d.filename);
-      persist();
+      if (d.state !== 'progressing') persist();
     }
     const tab = activeTab();
-    if (tab && tab.internal === 'downloads') renderDownloads($('page'), tab);
+    if (tab && tab.internal === 'downloads') {
+      const now = Date.now();
+      if (d.state !== 'progressing' || now - (window.__dlRenderAt || 0) > 500) {
+        window.__dlRenderAt = now;
+        renderDownloads($('page'), tab);
+      }
+    }
   });
   window.vantor.onOpenTab(({ url }) => {
     const tab = activeTab();
@@ -1230,11 +1323,18 @@ function tabSearch() {
   }));
   render();
 }
+let bookmarkBarSig = null;
 function renderBookmarkBar() {
   const bar = $('bookmark-bar');
   const show = settings().bookmarkBar && S.bookmarks.length;
   bar.classList.toggle('hidden', !show);
-  if (!show) return;
+  if (!show) { bookmarkBarSig = null; return; }
+  // syncChrome runs often; rebuilding chips (and refetching favicons)
+  // every time was pure waste. Rebuild only when content changes.
+  const sig = S.bookmarks.map((b) => b.url + ' ' + b.title + ' ' + (b.folder || '')).join('|') +
+    '#' + S.folders.join(',');
+  if (sig === bookmarkBarSig) return;
+  bookmarkBarSig = sig;
   bar.innerHTML = '';
   const root = S.bookmarks.filter((b) => !b.folder).slice(0, 14);
   for (const b of root) {
@@ -1368,6 +1468,7 @@ function toggleSplit(tab) {
   if (!tab.webview && !tab.internal) ensureWebview(tab);
   const partner = tabs.find((t) => t.id === tab.splitWith);
   if (partner && !partner.webview && !partner.internal) {
+    partner.pending = false; partner.lazy = false;
     const wv = ensureWebview(partner);
     wv.setAttribute('src', partner.url);
   }
