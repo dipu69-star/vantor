@@ -6,7 +6,7 @@
   "sizeBytes": 186153,
   "notes": "Tab switcher fix: tab cards now render properly in a Brave-style grid with previews, titles and domains; header and tab search anchored at the top in light and dark themes.",
   "force": false,
-  "pcVersion": "1.1.0",
+  "pcVersion": "1.1.1",
   "pcUrl": "https://github.com/dipu69-star/vantor/releases/download/v1.0.0-pc/VANTOR-Setup.exe",
-  "pcNotes": "Private window: a separate fully-private window (own in-memory session, no history, cookies/cache/storage destroyed on close, full shield ad blocking, sensitive permissions denied). In-app auto-update: download and install updates inside VANTOR with real progress. Fast download manager: multi-connection downloads with pause/resume, speed and ETA, plus direct video-file download. New-tab + button now sits right beside the last tab, Brave-style."
+  "pcNotes": "Floating \"Download this video\" button on direct video files (normal and private windows, can be turned off in Settings > Browsing), downloading through the fast download manager. Plus everything from 1.1.0: separate fully-private window, in-app auto-update, Brave-style new-tab button and multi-connection downloads."
 }
