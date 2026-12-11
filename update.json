@@ -6,7 +6,7 @@
   "sizeBytes": 186153,
   "notes": "Tab switcher fix: tab cards now render properly in a Brave-style grid with previews, titles and domains; header and tab search anchored at the top in light and dark themes.",
   "force": false,
-  "pcVersion": "1.0.1",
+  "pcVersion": "1.1.0",
   "pcUrl": "https://github.com/dipu69-star/vantor/releases/download/v1.0.0-pc/VANTOR-Setup.exe",
-  "pcNotes": "Stability and speed fix: the browser no longer freezes or closes under heavy pages. Blocked-request counting, history saving and tab rendering are batched, restored tabs load lazily, a crashed tab shows a reload page instead of taking the browser down, and graphics crashes fall back to software rendering automatically (toggle in Settings > Browsing)."
+  "pcNotes": "Private window: a separate fully-private window (own in-memory session, no history, cookies/cache/storage destroyed on close, full shield ad blocking, sensitive permissions denied). In-app auto-update: download and install updates inside VANTOR with real progress. Fast download manager: multi-connection downloads with pause/resume, speed and ETA, plus direct video-file download. New-tab + button now sits right beside the last tab, Brave-style."
 }
