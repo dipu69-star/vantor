@@ -364,7 +364,10 @@ async function runSmoke(win) {
     }
     console.log('SMOKE webview', JSON.stringify(ok));
     if (!ok || !ok.url.includes('example.com')) return fail('webview did not load example.com');
-    // shields engine check: sample/real engine must match a known ad URL
+    // shields engine check: wait for list fetch/fallback to finish first
+    const sDeadline = Date.now() + 45000;
+    while (shieldsStatus === 'loading' && Date.now() < sDeadline)
+      await new Promise(r => setTimeout(r, 500));
     const engine = engines.standard;
     let blocked = false;
     if (engine) {

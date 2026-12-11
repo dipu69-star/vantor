@@ -1,5 +1,6 @@
 import {create} from 'zustand';
 import {isElectron,vero,guestNavigate,guestBack,guestForward,guestReload,guestStop,guestZoom,guestMute,guestDownload} from './engine.js';
+import {analyticsEvent,appOpened,setAnalyticsOn} from './analytics.js';
 
 export const ENGINES=[
  {id:'brave',name:'Brave Search',keyword:'b',url:'https://search.brave.com/search?q=%s'},
@@ -35,7 +36,7 @@ const defaultSettings={
  fontSize:16,defaultZoom:100,hoverCards:true,fullUrls:false,showHome:true,showProfile:true,
  shieldsDefault:{up:true,trackers:'standard',httpsUpgrade:true,blockScripts:false,cookies:'cross-site',fingerprinting:'standard',blockSocial:false},
  social:{facebook:true,twitter:true,linkedin:true,google:true},
- dnt:true,gpc:true,webrtc:'default',safeBrowsing:true,clearRange:'all',
+ dnt:true,gpc:true,analytics:true,webrtc:'default',safeBrowsing:true,clearRange:'all',
  permissions:{location:'ask',camera:'ask',microphone:'ask',notifications:'ask',javascript:'allow',images:'allow',popups:'block'},
  permissionExceptions:[],
  engines:ENGINES,defaultEngine:'brave',privateEngine:'ddg',suggestions:true,
@@ -68,7 +69,7 @@ export const useStore=create((set,get)=>({
  aiChat:saved?.aiChat||[],readerText:null,privateMode:typeof location!=='undefined'&&new URLSearchParams(location.search).has('private'),tor:false,hovered:'',findOpen:false,devOpen:false,reader:false,
  set:(p)=>set(p),
  active:()=>{const s=get();return s.tabs.find(t=>t.id===s.activeId)||s.tabs[0];},
- addTab:(url='brave://newtab',extra={})=>{const t=mkTab(url,{private:get().privateMode,...extra});set(s=>({tabs:[...s.tabs,t],activeId:t.id}));return t;},
+ addTab:(url='brave://newtab',extra={})=>{const t=mkTab(url,{private:get().privateMode,...extra});set(s=>({tabs:[...s.tabs,t],activeId:t.id}));if(!t.private)analyticsEvent('tab_open');return t;},
  closeTab:(id)=>set(s=>{const t=s.tabs.find(x=>x.id===id);let tabs=s.tabs.filter(x=>x.id!==id);
    if(!tabs.length)tabs=[mkTab()];const activeId=s.activeId===id?tabs[tabs.length-1].id:s.activeId;
    return{tabs,activeId,closedTabs:t?[t,...s.closedTabs].slice(0,20):s.closedTabs};}),
@@ -78,6 +79,8 @@ export const useStore=create((set,get)=>({
    const stack=opts.replace?tab.stack:[...tab.stack.slice(0,tab.index+1),url];
    const index=opts.replace?tab.index:stack.length-1;
    const internal=url.startsWith('brave://');
+   const raw=(input||'').trim();
+   if(!tab.private&&!internal&&raw&&!/^https?:\/\//i.test(raw)&&!(/^[\w-]+(\.[\w-]+)+([/?#].*)?$/.test(raw)&&!raw.includes(' ')))analyticsEvent('search');
    const title=internal?url.replace('brave://','').replace(/^./,c=>c.toUpperCase())||'New Tab':hostOf(url);
    s.updateTab(id,{url,title,favicon:favicon(url),stack,index,loading:!internal,loadError:null});
    if(!tab.private&&!internal)s.recordHistory(url,title);
@@ -160,6 +163,8 @@ export async function initStore(){
       if(!st.tabs.some(t=>t.id===st.activeId))useStore.setState({activeId:st.tabs[0].id});
     }
   }
+  setAnalyticsOn(useStore.getState().settings.analytics!==false);
+  appOpened(useStore.getState().privateMode);
   if(typeof window!=='undefined')window.__veroStore=useStore;
 }
 if(!useStore.getState().activeId)useStore.setState({activeId:useStore.getState().tabs[0].id});

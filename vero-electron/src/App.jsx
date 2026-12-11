@@ -3,6 +3,8 @@ import QRCode from 'qrcode';
 import {ArrowLeft,ArrowRight,RotateCw,X,Plus,Home,Lock,Shield,ShieldOff,Star,Menu,Search,Bookmark,History,Download,Settings,User,Volume2,VolumeX,Pin,Copy,Printer,Maximize,Code,BookOpen,Trash2,Folder,ChevronRight,ChevronDown,Globe,Clock,Trash,ExternalLink,RefreshCw,Info,List,PanelLeft,Sparkles,Wallet,Gift,KeyRound,CreditCard,MapPin,Globe2,Accessibility,RotateCcw,DownloadCloud,Upload,Check,Eye,EyeOff} from 'lucide-react';
 import {useStore,hostOf,favicon,ENGINES,NEWS,uid} from './store.js';
 import {isElectron,vero,registerGuest,guest,guestFind,guestStopFind,guestPrint,guestDevTools,guestReaderText,guestZoom} from './engine.js';
+import {VERO_LOGO} from './logo.js';
+import {analyticsEvent,setAnalyticsOn,signIn,signOut,signedInEmail} from './analytics.js';
 import {Minus,Square} from 'lucide-react';
 
 const ACCENT='#FB542B';
@@ -206,11 +208,12 @@ export function NewTabPage(){
    {s.privateMode&&<div className="card bg-purple-900/80 px-5 py-4 mb-6 w-full text-sm">
      <b>Private window.</b> Pages you view here won't appear in history. Downloads and bookmarks you save will stay.
      <label className="flex items-center gap-2 mt-2"><input type="checkbox" checked={s.tor} onChange={e=>s.set({tor:e.target.checked})}/> Private window with Tor <span className="opacity-60">(visual only in this shell)</span></label></div>}
+   <img src={VERO_LOGO} alt="Vero" className="w-24 h-24 mb-4 drop-shadow-xl"/>
    {nt.clock&&<><div className="text-7xl font-extrabold drop-shadow" aria-label="Clock">{time}</div>
     <div className="opacity-90 mb-8">{now.toLocaleDateString([],{weekday:'long',month:'long',day:'numeric'})}</div></>}
    <form className="w-full flex items-center gap-2 bg-white text-zinc-900 rounded-full p-1.5 shadow-xl"
      onSubmit={e=>{e.preventDefault();const en=s.settings.engines.find(x=>x.id===engine)||s.settings.engines[0];
-       s.navigate(tab.id,en.url.replace('%s',encodeURIComponent(q)));}}>
+       analyticsEvent('search');s.navigate(tab.id,en.url.replace('%s',encodeURIComponent(q)));}}>
     <select aria-label="Search engine" className="bg-transparent text-sm font-semibold outline-none pl-3 max-w-28" value={engine} onChange={e=>setEngine(e.target.value)}>
      {s.settings.engines.map(e=><option key={e.id} value={e.id}>{e.name}</option>)}</select>
     <input className="flex-1 outline-none text-[15px] min-w-0" placeholder="Search the web" aria-label="Search the web" value={q} onChange={e=>setQ(e.target.value)}/>
@@ -341,15 +344,15 @@ export function ShieldsPage(){const s=useStore();
  </Page>);}
 export function AboutPage(){const[checking,setChecking]=useState('');return(<Page title="About Vero">
  <div className="card bg-zinc-500/10 p-6 text-center">
-  <div className="text-5xl mb-2">🦁</div><div className="text-xl font-extrabold">Vero Browser Shell</div>
-  <p className="text-sm opacity-65 mt-1">Version 2.0.0 · {isElectron?'Real Electron desktop browser':'Brave-inspired web shell (React + Vite)'}</p>
+  <img src={VERO_LOGO} alt="Vero" className="w-24 h-24 mx-auto mb-2"/><div className="text-xl font-extrabold">Vero</div>
+  <p className="text-sm opacity-65 mt-1">Version 1.0.1 · {isElectron?'Real Electron desktop browser':'Brave-inspired web shell (React + Vite)'}</p>
   <button className="btn bg-[#FB542B] text-white mt-4" onClick={()=>{setChecking('Checking…');setTimeout(()=>setChecking('Vero is up to date.'),900);}}>Check for updates</button>
   {checking&&<p className="text-sm mt-3">{checking}</p>}
  </div></Page>);}
 
 /* ---------------- Settings ---------------- */
 export function SettingsPage(){
- const s=useStore();const st=s.settings;const[section,setSection]=useState('Get started');const[q,setQ]=useState('');
+ const s=useStore();const st=s.settings;const[section,setSection]=useState('Get started');const[q,setQ]=useState('');const[loginEmail,setLoginEmail]=useState(signedInEmail());const[loginPass,setLoginPass]=useState('');const[loginMsg,setLoginMsg]=useState('');
  const set=p=>s.setSettings(p);
  const sections=['Get started','Appearance','Shields','Social media blocking','Privacy and security','Search engines','Extensions','Autofill','Languages','Downloads','Accessibility','System','Reset settings','Web3 / Wallet','Rewards','AI assistant','About'];
  const shown=sections.filter(x=>x.toLowerCase().includes(q.toLowerCase()));
@@ -372,6 +375,17 @@ export function SettingsPage(){
    <Row title="Profile name"><input className="input !w-52" value={st.profileName} onChange={e=>set({profileName:e.target.value})}/></Row>
    <Row title="Avatar">{['🦁','🦊','🐼','🦉','🐺'].map(a=><button key={a} aria-label={'Avatar '+a}
      className={`text-2xl p-1.5 rounded-[10px] ${st.avatar===a?'bg-[#FB542B]/20 ring-2 ring-[#FB542B]':''}`} onClick={()=>set({avatar:a})}>{a}</button>)}</Row>
+   <Row title="Vero account" sub={signedInEmail()?'Signed in as '+signedInEmail():'Optional — guest browsing works without sign-in'}>
+     {signedInEmail()
+       ?<button className="btn bg-zinc-500/12" onClick={()=>{signOut();setLoginEmail('');setLoginMsg('Signed out.');}}>Sign out</button>
+       :<span className="flex flex-wrap gap-2 justify-end">
+          <input className="input !w-48" type="email" placeholder="Email" aria-label="Email" value={loginEmail} onChange={e=>setLoginEmail(e.target.value)}/>
+          <input className="input !w-36" type="password" placeholder="Password" aria-label="Password" value={loginPass} onChange={e=>setLoginPass(e.target.value)}/>
+          <button className="btn bg-[#FB542B] text-white" onClick={async()=>{setLoginMsg('Signing in…');
+            try{await signIn(loginEmail.trim(),loginPass);setLoginPass('');setLoginMsg('Signed in.');}
+            catch(err){setLoginMsg('Sign-in failed. Check email and password.');}}}>Sign in</button>
+        </span>}</Row>
+   {loginMsg&&<p className="text-sm opacity-70 pb-2">{loginMsg}</p>}
    <Row title="Import bookmarks" sub="From an HTML bookmarks file"><label className="btn bg-zinc-500/12 cursor-pointer"><Upload size={14}/> Import
      <input type="file" accept=".html" className="hidden" onChange={importBookmarks}/></label></Row>
    <Row title="Export bookmarks"><button className="btn bg-zinc-500/12" onClick={exportBookmarks}><Download size={14}/> Export</button></Row></>);
@@ -401,6 +415,7 @@ export function SettingsPage(){
    <Row title="Clear browsing data"><span className="flex gap-2"><Sel v={st.clearRange} onChange={v=>set({clearRange:v})}
      opts={[['hour','Last hour'],['day','Last 24 hours'],['week','Last 7 days'],['month','Last 4 weeks'],['all','All time']]}/>
      <button className="btn bg-[#FB542B] text-white" onClick={clearData}>Clear data</button></span></Row>
+   <Row title="Share anonymous usage stats" sub="App opens, searches and tab counts only — never URLs or personal data"><Toggle v={st.analytics!==false} onChange={v=>{set({analytics:v});setAnalyticsOn(v);}} label="Anonymous usage stats"/></Row>
    <Row title="Send a Do Not Track request"><Toggle v={st.dnt} onChange={v=>set({dnt:v})} label="DNT"/></Row>
    <Row title="Global Privacy Control"><Toggle v={st.gpc} onChange={v=>set({gpc:v})} label="GPC"/></Row>
    <Row title="WebRTC IP handling"><Sel v={st.webrtc} onChange={v=>set({webrtc:v})}
