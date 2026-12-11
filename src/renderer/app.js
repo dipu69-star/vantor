@@ -1487,7 +1487,8 @@ function renderSettings(page, tab) {
       '<div class="settings-note">End-to-end encrypted. Private data never syncs.</div>' +
     '</div>' +
     '<div class="group"><h2>About</h2>' +
-      '<div class="set-row"><div class="grow"><div class="label">VANTOR</div>' +
+      '<div class="set-row"><img class="logo-img small" src="../../assets/icon.png" alt="VANTOR">' +
+      '<div class="grow"><div class="label">VANTOR</div>' +
       '<div class="hint">Version <span id="app-ver"></span></div></div></div>' +
       setRow('Check for updates', '',
         '<button class="btn ghost" id="check-updates">Check now</button>') +
