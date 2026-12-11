@@ -6,7 +6,7 @@
   "sizeBytes": 251689,
   "notes": "Renamed to V browser, and the blank search-results screen is truly fixed: a layout bug let a 1dp divider fill the whole results body. Results, skeleton loading and the limited-results note now show properly.",
   "force": false,
-  "pcVersion": "1.3.0",
+  "pcVersion": "1.3.1",
   "pcUrl": "https://github.com/dipu69-star/vantor/releases/download/v1.0.0-pc/VANTOR-Setup.exe",
-  "pcNotes": "Search results now open in VANTOR's own UI \u2014 logo, editable search box, All/Images/Videos/News chips (Maps opens the engine page), result cards with favicon, site, snippet and thumbnail, knowledge card and related searches, in light, dark and private themes. Full results use the official Brave Search API with your own free key (Settings \u2192 Search \u2192 Brave Search API key, stored encrypted on this PC). Without a key you get a limited DuckDuckGo + Wikipedia answer, clearly labelled, with Add free key and Open in engine buttons. Private windows record nothing."
+  "pcNotes": "Renamed to V browser. The name now shows as V browser everywhere \u2014 window, homepage, search, settings, private window and installer \u2014 while your bookmarks, history, settings and updates carry over unchanged."
 }
