@@ -11,6 +11,13 @@ const fs = require('fs');
 
 const APP_NAME = 'VANTOR';
 let win = null;
+// dialog.showMessageBox needs a live parent or no parent at all;
+// passing a null/destroyed window can throw.
+function showBox(opts) {
+  return (win && !win.isDestroyed())
+    ? dialog.showMessageBox(win, opts)
+    : dialog.showMessageBox(opts);
+}
 
 /* ---------------- persistent store ---------------- */
 const storePath = () => path.join(app.getPath('userData'), 'vantor-state.json');
@@ -197,7 +204,7 @@ function wireSession(ses, isPrivate) {
       const names = { media: 'camera / microphone', geolocation: 'location', notifications: 'notifications',
         midi: 'MIDI devices', 'clipboard-read': 'clipboard' };
       const label = names[permission] || permission;
-      const { response } = await dialog.showMessageBox(win, {
+      const { response } = await showBox({
         type: 'question', buttons: ['Allow', 'Block'], defaultId: 1, cancelId: 1,
         title: 'Permission request',
         message: host + ' wants to use your ' + label + '.',
@@ -329,7 +336,7 @@ async function checkForUpdates(manual) {
     if (!res.ok) throw new Error('http ' + res.status);
     const m = await res.json();
     if (m.pcVersion && versionNewer(m.pcVersion, app.getVersion())) {
-      const { response } = await dialog.showMessageBox(win, {
+      const { response } = await showBox({
         type: 'info', title: 'VANTOR update available',
         message: 'VANTOR ' + m.pcVersion + ' is available (you have ' + app.getVersion() + ').',
         detail: (m.pcNotes || m.notes || '') + '\n\nDownload the new installer and run it to update.',
@@ -338,10 +345,10 @@ async function checkForUpdates(manual) {
       if (response === 0 && m.pcUrl) shell.openExternal(m.pcUrl).catch(() => {});
       return true;
     }
-    if (manual) await dialog.showMessageBox(win, { type: 'info', title: 'VANTOR', message: 'VANTOR is up to date (' + app.getVersion() + ').', buttons: ['OK'] });
+    if (manual) await showBox({ type: 'info', title: 'VANTOR', message: 'VANTOR is up to date (' + app.getVersion() + ').', buttons: ['OK'] });
     return false;
   } catch (e) {
-    if (manual) await dialog.showMessageBox(win, { type: 'warning', title: 'VANTOR', message: 'Could not check for updates. Check your connection and try again.', buttons: ['OK'] });
+    if (manual) await showBox({ type: 'warning', title: 'VANTOR', message: 'Could not check for updates. Check your connection and try again.', buttons: ['OK'] });
     return false;
   }
 }

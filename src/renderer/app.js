@@ -153,7 +153,15 @@ function wireWebview(tab, wv) {
   });
   wv.addEventListener('did-fail-load', (e) => {
     if (e.errorCode === -3 || !e.isMainFrame) return; // aborted
-    tab.loading = false; syncChrome();
+    tab.loading = false;
+    // Never leave a silent blank page: show a plain error page with retry.
+    if (tab.internal !== 'error') {
+      tab.errorInfo = { code: e.errorCode, desc: e.errorDescription || '',
+        url: e.validatedURL || tab.url };
+      tab.internal = 'error';
+      tab.title = 'Page failed to load';
+    }
+    renderTabs(); syncChrome();
   });
   wv.addEventListener('found-in-page', (e) => {
     $('find-count').textContent = e.result.matches
@@ -232,7 +240,8 @@ function renderTabs() {
 function syncChrome() {
   const tab = activeTab(); if (!tab) return;
   document.body.classList.toggle('private', !!tab.private);
-  const splitTab = tab.splitWith ? tabs.find((t) => t.id === tab.splitWith) : null;
+  let splitTab = tab.splitWith ? tabs.find((t) => t.id === tab.splitWith) : null;
+  if (splitTab && splitTab.internal) { tab.splitWith = null; splitTab = null; }
   $('webviews').classList.toggle('split', !!splitTab);
   for (const t of tabs) {
     if (t.webview) {
@@ -243,11 +252,14 @@ function syncChrome() {
   renderBookmarkBar();
   $('sidebar').classList.toggle('hidden', !settings().sidebar);
   $('page').classList.toggle('hidden', !tab.internal);
-  if (tab.internal) renderPage();
+  // Re-render only when the internal page identity changes, so background
+  // tab activity cannot wipe scroll position / focus / typed search text.
+  if (tab.internal && renderedPageKey !== tab.id + ':' + tab.internal) renderPage();
   if (document.activeElement !== $('omnibox')) {
-    $('omnibox').value = tab.internal ? '' : tab.url;
+    $('omnibox').value = (tab.internal && tab.internal !== 'error') ? '' : tab.url;
   }
-  $('lock').innerHTML = tab.internal ? '&#9673;' : (tab.url.startsWith('https://') ? '&#128274;' : '&#9888;');
+  $('lock').innerHTML = (tab.internal && tab.internal !== 'error') ? '&#9673;'
+    : (tab.url.startsWith('https://') ? '&#128274;' : '&#9888;');
   $('back').disabled = !tab.canBack;
   $('forward').disabled = !tab.canForward;
   $('reload').innerHTML = tab.loading ? '&times;' : '&#8635;';
@@ -516,17 +528,42 @@ function confirmModal(title, text, okLabel, fn) {
 }
 
 /* ---------------- internal pages ---------------- */
+let renderedPageKey = '';
 function renderPage() {
   const tab = activeTab();
   if (!tab || !tab.internal) return;
+  renderedPageKey = tab.id + ':' + tab.internal;
   const page = $('page');
   page.style.background = '';
+  page.style.color = '';
+  for (const v of ['--text', '--muted', '--surface', '--surface2', '--border', '--hover']) {
+    page.style.removeProperty(v);
+  }
   if (tab.internal === 'home') renderHome(page, tab);
   else if (tab.internal === 'bookmarks') renderBookmarks(page, tab);
   else if (tab.internal === 'history') renderHistory(page, tab);
   else if (tab.internal === 'downloads') renderDownloads(page, tab);
   else if (tab.internal === 'settings') renderSettings(page, tab);
   else if (tab.internal === 'reader') renderReader(page, tab);
+  else if (tab.internal === 'error') renderError(page, tab);
+}
+function renderError(page, tab) {
+  const info = tab.errorInfo || {};
+  page.innerHTML = '<div class="page-inner" style="max-width:560px;padding-top:8vh">' +
+    '<h1 style="font-size:26px;margin:0 0 10px">This page could not be loaded</h1>' +
+    '<p style="color:var(--muted);line-height:1.6;word-break:break-all">' + esc(info.url || tab.url) + '</p>' +
+    '<p style="color:var(--muted);line-height:1.6">Check your connection and the address, then try again.' +
+    (info.desc ? ' (' + esc(info.desc) + (info.code ? ', ' + esc(info.code) : '') + ')' : '') + '</p>' +
+    '<div style="display:flex;gap:10px;margin-top:18px">' +
+    '<button class="btn" id="err-retry">Try again</button>' +
+    '<button class="btn ghost" id="err-home">Go to homepage</button></div></div>';
+  page.querySelector('#err-retry').addEventListener('click', () => {
+    tab.internal = null; tab.errorInfo = null; renderedPageKey = '';
+    const wv = ensureWebview(tab);
+    try { wv.loadURL(tab.url); } catch (e) { wv.setAttribute('src', tab.url); }
+    renderTabs(); syncChrome();
+  });
+  page.querySelector('#err-home').addEventListener('click', () => navigate(tab, 'vantor://home'));
 }
 function rowHtml(item, meta) {
   return '<div class="list-row" data-url="' + esc(item.url) + '">' +
@@ -541,7 +578,18 @@ function wireRows(page, tab) {
   });
 }
 function renderHome(page, tab) {
-  page.style.background = BACKGROUNDS[settings().homeBackground] || BACKGROUNDS[0];
+  const bgIndex = settings().homeBackground || 0;
+  page.style.background = BACKGROUNDS[bgIndex] || BACKGROUNDS[0];
+  // Homepage palette follows the background, not the app theme, so text
+  // never lands dark-on-dark (light theme + dark gradient) or the reverse.
+  const lightBg = bgIndex >= 6;
+  const palette = lightBg
+    ? { '--text': '#16202f', '--muted': '#5b6b82', '--surface': '#ffffff',
+        '--surface2': '#eef2f8', '--border': '#d7e0ec', '--hover': '#e8eef6' }
+    : { '--text': '#e8eef7', '--muted': '#93a3ba', '--surface': '#121826',
+        '--surface2': '#1a2233', '--border': '#26314a', '--hover': '#1e293f' };
+  for (const [k, v] of Object.entries(palette)) page.style.setProperty(k, v);
+  page.style.color = palette['--text'];
   const now = new Date();
   const frequent = [...S.history].sort((a, b) => (b.visits || 1) - (a.visits || 1)).slice(0, 6);
   const recent = S.history.slice(0, 6);
@@ -865,6 +913,8 @@ function renderSettings(page, tab) {
     '</div>' +
     '<div class="group"><h2>About</h2>' +
       setRow('VANTOR', 'Browse Beyond Limits — version <span id="app-ver">1.0.0</span>', '') +
+      setRow('Check for updates', 'VANTOR also checks automatically after launch',
+        '<button class="btn ghost" id="check-updates">Check now</button>') +
       setRow('Open-source licences', 'Electron/Chromium (BSD), blocklist compilation notes',
         '<button class="btn ghost" id="licences">View</button>') +
     '</div></div>';
@@ -951,6 +1001,7 @@ function renderSettings(page, tab) {
     }
   });
   page.querySelector('#open-downloads').addEventListener('click', () => navigate(tab, 'vantor://downloads'));
+  page.querySelector('#check-updates').addEventListener('click', () => window.vantor.checkUpdates());
   page.querySelector('#vault-open').addEventListener('click', openVault);
   page.querySelector('#licences').addEventListener('click', () => {
     openModal('Open-source licences',
@@ -1306,9 +1357,12 @@ function translatePage(tab) {
 }
 function toggleSplit(tab) {
   if (tab.splitWith) { tab.splitWith = null; syncChrome(); return; }
-  const other = tabs.find((t) => t.id !== tab.id && !t.internal);
+  if (tab.internal) { toast('Open a web page first, then split view'); return; }
+  const other = tabs.find((t) => t.id !== tab.id && !t.internal && t.id !== tab.splitWith);
   if (!other) {
-    const created = newTab({ activate: false });
+    // Partner must be a real web tab, never an internal page (which
+    // would leave the second pane blank).
+    const created = newTab({ url: tab.url, private: tab.private, activate: false });
     tab.splitWith = created.id;
   } else tab.splitWith = other.id;
   if (!tab.webview && !tab.internal) ensureWebview(tab);

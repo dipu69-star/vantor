@@ -14,6 +14,7 @@ contextBridge.exposeInMainWorld('vantor', {
   openExternal: (url) => ipcRenderer.send('open-external', url),
   clearData: (what) => ipcRenderer.invoke('clear-data', what),
   appVersion: () => ipcRenderer.invoke('app-version'),
+  checkUpdates: () => ipcRenderer.send('check-updates'),
   clearPrivate: () => ipcRenderer.send('clear-private'),
   qrDataUrl: (text) => ipcRenderer.invoke('qr-dataurl', text),
   saveScreenshot: (dataUrl) => ipcRenderer.invoke('save-screenshot', dataUrl),
