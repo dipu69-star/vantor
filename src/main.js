@@ -82,6 +82,7 @@ const DEFAULT_SETTINGS = {
   cookies: true, javascript: true, popups: false, forceZoom: false,
   downloadConfirm: false, restoreSession: true, desktopDefault: false,
   bookmarkBar: true, sidebar: false, forceDarkPages: false, homeStats: true,
+  videoDownloadButton: true,
   hardwareAcceleration: true,
   permissionDefault: 'ask'
 };
