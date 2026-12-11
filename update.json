@@ -1,12 +1,12 @@
 {
-  "versionCode": 9,
-  "versionName": "1.5",
-  "apkUrl": "https://github.com/dipu69-star/vantor/releases/download/v1.5-android/Vantor.apk",
-  "sha256": "edc29abb5d89e72ff6e4a82bbdb012db67138a09ff05dc13fbafece7f8d3ead6",
-  "sizeBytes": 202537,
-  "notes": "Video download system: floating \"Download this video\" button on direct-file videos, Download video menu action for iframe videos, and a fast multi-connection download manager with pause/resume, speed and ETA. Streaming sites (YouTube etc.) are not downloadable.",
+  "versionCode": 10,
+  "versionName": "1.6",
+  "apkUrl": "https://github.com/dipu69-star/vantor/releases/download/v1.6-android/Vantor.apk",
+  "sha256": "623a703994c1dafb6373ea9cc3ae87aeb3126a0fdfc271d04386c1603116b01a",
+  "sizeBytes": 214825,
+  "notes": "Clean Brave-style own UI with minimal text, VANTOR Search (own search page with suggestions, categories and recent searches), and encrypted account-less Sync for bookmarks, settings and open tabs via a sync code and encrypted file.",
   "force": false,
-  "pcVersion": "1.1.2",
+  "pcVersion": "1.2.0",
   "pcUrl": "https://github.com/dipu69-star/vantor/releases/download/v1.0.0-pc/VANTOR-Setup.exe",
-  "pcNotes": "Video download button now appears inside embedded players (iframes) too, shows briefly when a video starts playing, and a download icon appears in the toolbar whenever a direct video file is detected on the page \u2014 click it to download through the fast download manager. Works in normal and private windows. Streaming sites like YouTube remain excluded."
+  "pcNotes": "Clean Brave-style UI, VANTOR Search, unpacked extension support, and account-less end-to-end encrypted sync with export/import."
 }
