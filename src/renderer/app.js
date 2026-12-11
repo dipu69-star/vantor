@@ -2,11 +2,31 @@
 /* VANTOR for Windows — renderer (browser chrome + internal pages). */
 const $ = (id) => document.getElementById(id);
 const ENGINES = {
-  google: { name: 'Google', search: 'https://www.google.com/search?q=%s' },
-  bing: { name: 'Bing', search: 'https://www.bing.com/search?q=%s' },
-  duckduckgo: { name: 'DuckDuckGo', search: 'https://duckduckgo.com/?q=%s' },
-  brave: { name: 'Brave Search', search: 'https://search.brave.com/search?q=%s' }
+  google: { name: 'Google', search: 'https://www.google.com/search?q=%s',
+    images: 'https://www.google.com/search?tbm=isch&q=%s',
+    videos: 'https://www.google.com/search?tbm=vid&q=%s',
+    news: 'https://www.google.com/search?tbm=nws&q=%s',
+    maps: 'https://www.google.com/maps/search/%s' },
+  bing: { name: 'Bing', search: 'https://www.bing.com/search?q=%s',
+    images: 'https://www.bing.com/images/search?q=%s',
+    videos: 'https://www.bing.com/videos/search?q=%s',
+    news: 'https://www.bing.com/news/search?q=%s',
+    maps: 'https://www.bing.com/maps?q=%s' },
+  duckduckgo: { name: 'DuckDuckGo', search: 'https://duckduckgo.com/?q=%s',
+    images: 'https://duckduckgo.com/?q=%s&iax=images&ia=images',
+    videos: 'https://duckduckgo.com/?q=%s&iax=videos&ia=videos',
+    news: 'https://duckduckgo.com/?q=%s&iar=news&ia=news',
+    maps: 'https://www.openstreetmap.org/search?query=%s' },
+  brave: { name: 'Brave Search', search: 'https://search.brave.com/search?q=%s',
+    images: 'https://search.brave.com/images?q=%s',
+    videos: 'https://search.brave.com/videos?q=%s',
+    news: 'https://search.brave.com/news?q=%s',
+    maps: 'https://search.brave.com/maps?q=%s' }
 };
+const SEARCH_CATEGORIES = [
+  ['all', 'All'], ['images', 'Images'], ['videos', 'Videos'],
+  ['news', 'News'], ['maps', 'Maps']
+];
 const ACCENTS = ['#38bdf8', '#a78bfa', '#f472b6', '#fb7185', '#fbbf24', '#34d399', '#2dd4bf', '#f8fafc'];
 const BACKGROUNDS = [
   'linear-gradient(160deg,#0a0e16,#12233d)', 'linear-gradient(160deg,#150f24,#2b1b4d)',
@@ -91,12 +111,27 @@ function registrable(host) {
   return p.length <= 2 ? host : p.slice(-2).join('.');
 }
 function faviconUrl(url) {
-  const h = hostOf(url);
-  return h ? 'https://www.google.com/s2/favicons?domain=' + encodeURIComponent(h) + '&sz=32' : '';
+  try {
+    const u = new URL(url);
+    return /^https?:$/.test(u.protocol) ? u.origin + '/favicon.ico' : '';
+  } catch (e) { return ''; }
 }
-function searchUrl(q) {
+function searchUrl(q, category) {
   const e = ENGINES[settings().engine] || ENGINES.google;
-  return e.search.replace('%s', encodeURIComponent(q));
+  const tpl = e[category] || e.search;
+  return tpl.replace('%s', encodeURIComponent(q));
+}
+function recordRecentSearch(q) {
+  q = String(q || '').trim();
+  if (!q || IS_PRIVATE_WINDOW || (activeTab() && activeTab().private)) return;
+  S.searchHistory = (S.searchHistory || []).filter((x) => x.q !== q);
+  S.searchHistory.unshift({ q, time: Date.now() });
+  S.searchHistory = S.searchHistory.slice(0, 30);
+  persist();
+}
+function vantorSearchUrl(q, category) {
+  return 'vantor://search?q=' + encodeURIComponent(q || '') +
+    '&cat=' + encodeURIComponent(category || 'all');
 }
 function isDomainLike(text) {
   const t = text.trim();
@@ -108,7 +143,7 @@ function isDomainLike(text) {
 function resolveInput(text) {
   const t = text.trim();
   if (!t) return null;
-  if (/^vantor:\/\//i.test(t)) return t.toLowerCase();
+  if (/^vantor:\/\//i.test(t)) return 'vantor://' + t.slice(9);
   if (/^https?:\/\//i.test(t)) return t;
   if (isDomainLike(t)) return 'https://' + t;
   return searchUrl(t);
@@ -127,7 +162,7 @@ function setSiteSetting(host, key, value) {
 function newTab(opts = {}) {
   const tab = {
     id: ++tabSeq, title: opts.private ? 'Private tab' : (opts.lazy && opts.url ? (hostOf(opts.url) || 'Tab') : 'New tab'),
-    url: opts.url || 'vantor://home', favicon: '',
+    url: opts.url || (settings().newTabPage === 'home' ? 'vantor://home' : 'vantor://search'), favicon: '',
     private: IS_PRIVATE_WINDOW || !!opts.private,
     internal: null, webview: null, blocked: 0, zoom: settings().textSize / 100,
     desktopUA: !!settings().desktopDefault, loading: false, canBack: false, canForward: false,
@@ -290,10 +325,15 @@ function injectCosmetic(tab) {
 function navigate(tab, input, replace) {
   const url = resolveInput(input) || 'vantor://home';
   if (url.startsWith('vantor://')) {
-    tab.internal = url.replace('vantor://', '') || 'home';
+    const parsed = new URL(url);
+    tab.internal = parsed.hostname || 'home';
     tab.url = url;
-    tab.title = { home: 'New tab', bookmarks: 'Bookmarks', history: 'History',
-      downloads: 'Downloads', settings: 'Settings' }[tab.internal] || 'VANTOR';
+    if (tab.internal === 'search') {
+      tab.searchQuery = parsed.searchParams.get('q') || '';
+      tab.searchCategory = parsed.searchParams.get('cat') || 'all';
+    }
+    tab.title = { home: 'New tab', search: 'VANTOR Search', bookmarks: 'Bookmarks',
+      history: 'History', downloads: 'Downloads', settings: 'Settings' }[tab.internal] || 'VANTOR';
     if (tab.id === activeId) renderPage();
   } else {
     tab.internal = null; tab.url = url;
@@ -350,10 +390,11 @@ function syncChrome() {
   $('page').classList.toggle('hidden', !tab.internal);
   // Re-render only when the internal page identity changes, so background
   // tab activity cannot wipe scroll position / focus / typed search text.
-  if (tab.internal && renderedPageKey !== tab.id + ':' + tab.internal) renderPage();
+  if (tab.internal && renderedPageKey !== tab.id + ':' + tab.internal + ':' + (tab.url || '') + ':' + (tab.settingsSection || '')) renderPage();
   if (document.activeElement !== $('omnibox')) {
     $('omnibox').value = (tab.internal && tab.internal !== 'error') ? '' : tab.url;
   }
+  $('omni-clear').style.visibility = $('omnibox').value ? 'visible' : 'hidden';
   $('lock').innerHTML = (tab.internal && tab.internal !== 'error') ? '&#9673;'
     : (tab.url.startsWith('https://') ? '&#128274;' : '&#9888;');
   $('back').disabled = !tab.canBack;
@@ -409,6 +450,15 @@ function selectSuggestion(i) {
 function submitOmnibox(action) {
   hideSuggestions();
   const tab = activeTab(); if (!tab) return;
+  const text = String(action || '').trim();
+  if (text && !isDomainLike(text) && !/^vantor:\/\//i.test(text)) {
+    recordRecentSearch(text);
+    if (settings().searchExperience === 'vantor') {
+      navigate(tab, vantorSearchUrl(text, 'all'));
+      $('omnibox').blur();
+      return;
+    }
+  }
   navigate(tab, action);
   $('omnibox').blur();
 }
@@ -491,12 +541,12 @@ function buildShield(panel) {
   const tab = activeTab();
   const host = hostOf(tab.url);
   panel.innerHTML = '<h3>&#128737; Shield</h3><div class="sub">' +
-    esc(tab.internal ? 'Internal page' : host) + '</div>';
+    esc(tab.internal ? 'VANTOR page' : host) + '</div>';
   const stats = document.createElement('div');
   stats.className = 'stat-grid';
-  stats.innerHTML = '<div class="stat"><b>' + tab.blocked + '</b><span>blocked here</span></div>' +
-    '<div class="stat"><b>' + S.blockedTotal + '</b><span>blocked in total</span></div>' +
-    '<div class="stat"><b>' + blocklistSize + '</b><span>blocklist domains</span></div>';
+  stats.innerHTML = '<div class="stat"><b>' + tab.blocked + '</b><span>here</span></div>' +
+    '<div class="stat"><b>' + S.blockedTotal + '</b><span>total</span></div>' +
+    '<div class="stat"><b>' + blocklistSize + '</b><span>domains</span></div>';
   panel.appendChild(stats);
   if (tab.internal || !host) {
     panel.insertAdjacentHTML('beforeend',
@@ -504,29 +554,29 @@ function buildShield(panel) {
     return;
   }
   const allowlisted = S.allowlist.includes(host) || S.allowlist.includes(registrable(host));
-  panel.appendChild(toggleRow('Block ads & trackers on this site', 'Allowlist always wins',
+  panel.appendChild(toggleRow('Ads & trackers', '',
     settings().adBlock && !allowlisted && siteSetting(host, 'block') !== false, (on) => {
       setSiteSetting(host, 'block', on);
       if (on) S.allowlist = S.allowlist.filter((d) => d !== host && d !== registrable(host));
       persist(); reloadTab(tab);
     }));
-  panel.appendChild(toggleRow('Strict blocking', 'Also block unknown third-party trackers',
+  panel.appendChild(toggleRow('Strict', '',
     settings().strictBlock, (on) => { settings().strictBlock = on; persist(); reloadTab(tab); }));
-  panel.appendChild(toggleRow('Cosmetic filtering', 'Hide ad containers in the page',
+  panel.appendChild(toggleRow('Cosmetic', '',
     settings().cosmetic, (on) => { settings().cosmetic = on; persist(); reloadTab(tab); }));
-  panel.appendChild(toggleRow('HTTPS upgrade', 'Upgrade http:// to https:// on this site',
+  panel.appendChild(toggleRow('HTTPS upgrade', '',
     settings().httpsFirst && siteSetting(host, 'https') !== false, (on) => {
       setSiteSetting(host, 'https', on); reloadTab(tab);
     }));
-  panel.appendChild(toggleRow('JavaScript on this site', '', 
+  panel.appendChild(toggleRow('JavaScript', '', 
     settings().javascript && siteSetting(host, 'javascript') !== false, (on) => {
       setSiteSetting(host, 'javascript', on); recreateWebview(tab);
     }));
-  panel.appendChild(toggleRow('Force dark mode on this site', 'Darken bright pages',
+  panel.appendChild(toggleRow('Force dark', '',
     settings().forceDarkPages || siteSetting(host, 'forceDark') === true, (on) => {
       setSiteSetting(host, 'forceDark', on); reloadTab(tab);
     }));
-  panel.appendChild(toggleRow('Cookies on this site', '',
+  panel.appendChild(toggleRow('Cookies', '',
     settings().cookies && siteSetting(host, 'cookies') !== false, (on) => {
       setSiteSetting(host, 'cookies', on); reloadTab(tab);
     }));
@@ -548,6 +598,11 @@ function menuRow(panel, icon, label, key, fn) {
   b.addEventListener('click', () => { $('menu-panel').classList.add('hidden'); fn(); });
   panel.appendChild(b);
 }
+function openSettingsSection(tab, section) {
+  tab.settingsSection = section;
+  renderedPageKey = '';
+  navigate(tab, 'vantor://settings');
+}
 function buildMenu(panel) {
   const tab = activeTab();
   panel.innerHTML = '';
@@ -557,9 +612,25 @@ function buildMenu(panel) {
   if (IS_PRIVATE_WINDOW) {
     menuRow(panel, '&#10697;', 'New normal window', '', () => window.vantor.openNormalWindow());
   }
+  menuRow(panel, '&#128269;', 'VANTOR Search', '', () => navigate(tab, 'vantor://search'));
   menuRow(panel, '&#9734;', 'Bookmarks', 'Ctrl+Shift+O', () => navigate(tab, 'vantor://bookmarks'));
   menuRow(panel, '&#128337;', 'History', 'Ctrl+H', () => navigate(tab, 'vantor://history'));
   menuRow(panel, '&#11015;', 'Downloads', 'Ctrl+J', () => navigate(tab, 'vantor://downloads'));
+  menuRow(panel, '&#129513;', 'Extensions', '', () => openSettingsSection(tab, 'extensions'));
+  menuRow(panel, '&#8635;', 'Sync', '', () => openSettingsSection(tab, 'sync'));
+  menuRow(panel, '&#8943;', 'More tools', '', () => {
+    const p = $('menu-panel');
+    buildMoreTools(p);
+    p.classList.remove('hidden');
+  });
+  menuRow(panel, '&#9881;', 'Settings', '', () => navigate(tab, 'vantor://settings'));
+}
+function buildMoreTools(panel) {
+  const tab = activeTab();
+  panel.innerHTML = '';
+  menuRow(panel, '&#8592;', 'Back', '', () => {
+    buildMenu(panel); panel.classList.remove('hidden');
+  });
   menuRow(panel, '&#128269;', 'Find in page', 'Ctrl+F', () => openFind());
   menuRow(panel, '&#128241;', tab.desktopUA ? 'Mobile site' : 'Desktop site', '', () => {
     tab.desktopUA = !tab.desktopUA;
@@ -571,18 +642,18 @@ function buildMenu(panel) {
     }
     toast(tab.desktopUA ? 'Mobile site' : 'Desktop site');
   });
-  menuRow(panel, '&#128247;', 'Zoom in', 'Ctrl++', () => setZoom(tab, tab.zoom + 0.1));
-  menuRow(panel, '&#128247;', 'Zoom out', 'Ctrl+-', () => setZoom(tab, tab.zoom - 0.1));
+  menuRow(panel, '&#43;', 'Zoom in', 'Ctrl++', () => setZoom(tab, tab.zoom + 0.1));
+  menuRow(panel, '&#8722;', 'Zoom out', 'Ctrl+-', () => setZoom(tab, tab.zoom - 0.1));
   menuRow(panel, '&#9974;', 'Full screen', 'F11', () => {
     if (document.fullscreenElement) document.exitFullscreen();
     else document.documentElement.requestFullscreen().catch(() => {});
   });
   menuRow(panel, '&#128214;', 'Reader mode', '', () => readerMode(tab));
   menuRow(panel, '&#128247;', 'Screenshot', '', () => screenshot(tab));
-  menuRow(panel, '&#9638;', 'QR code for this page', '', () => qrCode(tab));
+  menuRow(panel, '&#9638;', 'QR code', '', () => qrCode(tab));
   menuRow(panel, '&#128250;', 'Picture-in-picture', '', () => pictureInPicture(tab));
   menuRow(panel, '&#11015;', 'Download video', '', () => downloadVideo(tab));
-  menuRow(panel, '&#127760;', 'Translate page', '', () => translatePage(tab));
+  menuRow(panel, '&#127760;', 'Translate', '', () => translatePage(tab));
   menuRow(panel, '&#9707;', tab.splitWith ? 'Close split view' : 'Split view', '', () => toggleSplit(tab));
   menuRow(panel, '&#128269;', 'Search tabs', 'Ctrl+Shift+A', () => tabSearch());
   menuRow(panel, '&#8634;', 'Reopen closed tab', 'Ctrl+Shift+T', () => reopenClosed());
@@ -590,7 +661,6 @@ function buildMenu(panel) {
     () => { settings().bookmarkBar = !settings().bookmarkBar; persist(); syncChrome(); });
   menuRow(panel, '&#9776;', (settings().sidebar ? 'Hide' : 'Show') + ' sidebar', '',
     () => { settings().sidebar = !settings().sidebar; persist(); syncChrome(); renderSidebar('notes'); });
-  menuRow(panel, '&#9881;', 'Settings', '', () => navigate(tab, 'vantor://settings'));
 }
 function setZoom(tab, z) {
   tab.zoom = Math.min(3, Math.max(0.3, Math.round(z * 100) / 100));
@@ -647,7 +717,7 @@ let renderedPageKey = '';
 function renderPage() {
   const tab = activeTab();
   if (!tab || !tab.internal) return;
-  renderedPageKey = tab.id + ':' + tab.internal;
+  renderedPageKey = tab.id + ':' + tab.internal + ':' + (tab.url || '') + ':' + (tab.settingsSection || '');
   const page = $('page');
   page.style.background = '';
   page.style.color = '';
@@ -655,6 +725,7 @@ function renderPage() {
     page.style.removeProperty(v);
   }
   if (tab.internal === 'home') renderHome(page, tab);
+  else if (tab.internal === 'search') renderSearch(page, tab);
   else if (tab.internal === 'bookmarks') renderBookmarks(page, tab);
   else if (tab.internal === 'history') renderHistory(page, tab);
   else if (tab.internal === 'downloads') {
@@ -723,15 +794,13 @@ function renderHome(page, tab) {
   const frequent = [...S.history].sort((a, b) => (b.visits || 1) - (a.visits || 1)).slice(0, 6);
   const recent = S.history.slice(0, 6);
   page.innerHTML = '<div class="page-inner home">' +
-    '<svg class="logo-mark" viewBox="0 0 108 108"><polygon points="28,30 46,30 54,58 62,30 80,30 61,82 47,82" fill="var(--accent)"/><circle cx="54" cy="16" r="4.5" fill="#fff"/></svg>' +
-    '<div class="wordmark">VANTOR</div><div class="tagline">Browse Beyond Limits</div>' +
+    '<img class="logo-img" src="../../assets/icon.png" alt="VANTOR">' +
+    '<div class="wordmark">VANTOR</div>' +
     '<div class="datetime" id="home-clock">' + esc(now.toLocaleDateString(undefined,
       { weekday: 'long', day: 'numeric', month: 'long' })) + ' &middot; ' +
       esc(now.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })) + '</div>' +
     (tab.private ? '<div class="sub" style="color:var(--muted)">' +
-      (IS_PRIVATE_WINDOW
-        ? 'Private window — history, cookies, cache and site data are kept only in memory and destroyed when this window closes. Downloads still save files. Private browsing does not make you anonymous online.'
-        : 'Private tab — history and cookies are not saved. Private browsing does not make you anonymous online.') +
+      'Private — nothing is saved.' +
       '</div>' : '') +
     (!tab.private && settings().homeStats ? privacyStatsHtml() : '') +
     '<form class="home-search" id="home-search"><input id="home-q" placeholder="Search ' +
@@ -739,10 +808,10 @@ function renderHome(page, tab) {
       '<button type="submit">Search</button></form>' +
     (!IS_PRIVATE_WINDOW && settings().homeShortcuts ? '<div class="shortcuts" id="shortcuts"></div>' : '') +
     (settings().homeFrequent && frequent.length && !tab.private
-      ? '<div class="section"><h2>Frequently visited</h2>' +
+      ? '<div class="section"><h2>Frequent</h2>' +
         frequent.map((h) => rowHtml(h, (h.visits || 1) + ' visits')).join('') + '</div>' : '') +
     (settings().homeRecent && recent.length && !tab.private
-      ? '<div class="section"><h2>Recently visited</h2>' +
+      ? '<div class="section"><h2>Recent</h2>' +
         recent.map((h) => rowHtml(h, new Date(h.time).toLocaleTimeString(undefined,
           { hour: 'numeric', minute: '2-digit' }))).join('') + '</div>' : '') +
     (!tab.private && settings().homeNews ? '<div class="section"><h2>Top stories</h2><div id="news">' +
@@ -751,7 +820,14 @@ function renderHome(page, tab) {
   page.querySelector('#home-search').addEventListener('submit', (e) => {
     e.preventDefault();
     const q = page.querySelector('#home-q').value.trim();
-    if (q) navigate(tab, q);
+    if (!q) return;
+    if (!isDomainLike(q)) {
+      recordRecentSearch(q);
+      if (settings().searchExperience === 'vantor') {
+        navigate(tab, vantorSearchUrl(q, 'all')); return;
+      }
+    }
+    navigate(tab, q);
   });
   const sc = page.querySelector('#shortcuts');
   if (sc) {
@@ -1019,6 +1095,279 @@ function renderDownloads(page, tab) {
   }));
 }
 
+
+/* ---------------- VANTOR Search ----------------
+ * A clean branded search page. Results are opened on the user's chosen
+ * engine — VANTOR does not scrape or proxy result pages. */
+function renderSearch(page, tab) {
+  const q = tab.searchQuery || '';
+  const category = SEARCH_CATEGORIES.some(([id]) => id === tab.searchCategory)
+    ? tab.searchCategory : 'all';
+  const recent = (!tab.private && !IS_PRIVATE_WINDOW)
+    ? (S.searchHistory || []).slice(0, 8) : [];
+  page.innerHTML = '<div class="page-inner search-page">' +
+    '<img class="logo-img small" src="../../assets/icon.png" alt="VANTOR">' +
+    '<div class="search-wordmark">VANTOR <span>Search</span></div>' +
+    '<form class="home-search search-main" id="vantor-search-form">' +
+      '<span class="search-ico">&#128269;</span>' +
+      '<input id="vantor-search-q" value="' + esc(q) + '" placeholder="Search the web" autocomplete="off">' +
+      '<button type="submit">Search</button>' +
+      '<div id="search-suggestions" class="search-suggestions hidden"></div>' +
+    '</form>' +
+    '<div class="search-cats">' + SEARCH_CATEGORIES.map(([id, label]) =>
+      '<button type="button" class="chip' + (id === category ? ' sel' : '') +
+      '" data-search-cat="' + id + '">' + label + '</button>').join('') + '</div>' +
+    (recent.length
+      ? '<div class="recent-searches"><div class="recent-head"><span>Recent</span>' +
+        '<button id="clear-recent-searches">Clear</button></div>' +
+        recent.map((r) => '<button class="recent-item" data-recent="' + esc(r.q) + '">' +
+          '<span>&#128337;</span><span>' + esc(r.q) + '</span></button>').join('') +
+        '</div>'
+      : '') +
+    '<div class="search-engine-note">' +
+      esc((ENGINES[settings().engine] || ENGINES.google).name) + '</div>' +
+    '</div>';
+  const input = page.querySelector('#vantor-search-q');
+  const box = page.querySelector('#search-suggestions');
+  let timer = null;
+  let token = 0;
+  const submit = (cat) => {
+    const query = input.value.trim();
+    if (!query) { input.focus(); return; }
+    recordRecentSearch(query);
+    navigate(tab, searchUrl(query, cat || category));
+  };
+  page.querySelector('#vantor-search-form').addEventListener('submit', (e) => {
+    e.preventDefault(); submit(category);
+  });
+  page.querySelectorAll('[data-search-cat]').forEach((el) =>
+    el.addEventListener('click', () => {
+      const query = input.value.trim();
+      if (query) submit(el.dataset.searchCat);
+      else navigate(tab, vantorSearchUrl('', el.dataset.searchCat));
+    }));
+  page.querySelectorAll('[data-recent]').forEach((el) =>
+    el.addEventListener('click', () => {
+      input.value = el.dataset.recent; submit(category);
+    }));
+  const clear = page.querySelector('#clear-recent-searches');
+  if (clear) clear.addEventListener('click', () => {
+    S.searchHistory = []; persist(); renderSearch(page, tab);
+  });
+  input.addEventListener('input', () => {
+    const query = input.value.trim();
+    const mine = ++token;
+    clearTimeout(timer);
+    if (!query || IS_PRIVATE_WINDOW || !settings().suggestions ||
+        (tab.private && !settings().privateSuggestions)) {
+      box.classList.add('hidden'); box.innerHTML = ''; return;
+    }
+    timer = setTimeout(async () => {
+      const list = await window.vantor.suggestions(settings().engine, query)
+        .catch(() => []);
+      if (mine !== token || input.value.trim() !== query) return;
+      const items = [...new Set([query, ...list])].slice(0, 8);
+      box.innerHTML = items.map((item) =>
+        '<button type="button" data-suggestion="' + esc(item) + '">' +
+        '<span>&#128269;</span><span>' + esc(item) + '</span></button>').join('');
+      box.classList.toggle('hidden', !items.length);
+      box.querySelectorAll('[data-suggestion]').forEach((el) =>
+        el.addEventListener('mousedown', (e) => {
+          e.preventDefault(); input.value = el.dataset.suggestion; submit(category);
+        }));
+    }, 140);
+  });
+  input.addEventListener('blur', () => setTimeout(() => box.classList.add('hidden'), 120));
+  if (!q) setTimeout(() => input.focus(), 30);
+}
+
+/* ---------------- extensions UI ---------------- */
+let extensionRecords = [];
+function renderExtensionActions() {
+  const box = $('extension-actions');
+  if (!box) return;
+  box.innerHTML = '';
+  if (IS_PRIVATE_WINDOW) return;
+  for (const ext of extensionRecords.filter((e) => e.enabled && e.loaded)) {
+    const b = document.createElement('button');
+    b.className = 'icon-btn extension-action';
+    b.title = ext.name;
+    b.innerHTML = ext.icon
+      ? '<img src="' + esc(ext.icon) + '" alt="">'
+      : '<span>' + esc((ext.name || 'E').slice(0, 1).toUpperCase()) + '</span>';
+    b.addEventListener('click', () => openExtensionPopup(ext));
+    box.appendChild(b);
+  }
+}
+function openExtensionPopup(ext) {
+  const panel = $('menu-panel');
+  $('shield-panel').classList.add('hidden');
+  panel.innerHTML = '<div class="extension-popup-head"><span>' + esc(ext.name) +
+    '</span><button class="icon-btn small" id="ext-popup-close">&times;</button></div>';
+  if (ext.popup && ext.electronId) {
+    const wv = document.createElement('webview');
+    wv.className = 'extension-popup';
+    wv.setAttribute('src', 'chrome-extension://' + ext.electronId + '/' +
+      String(ext.popup).replace(/^\/+/, ''));
+    panel.appendChild(wv);
+  } else if (ext.options) {
+    panel.insertAdjacentHTML('beforeend',
+      '<div class="sub">No popup. Options are available.</div>' +
+      '<button class="btn ghost" id="ext-popup-options">Open options</button>');
+    panel.querySelector('#ext-popup-options').addEventListener('click', async () => {
+      panel.classList.add('hidden');
+      await window.vantor.extensionsOpenOptions(ext.id);
+    });
+  } else {
+    panel.insertAdjacentHTML('beforeend',
+      '<div class="sub">Running in pages. No popup.</div>');
+  }
+  panel.querySelector('#ext-popup-close').addEventListener('click', () =>
+    panel.classList.add('hidden'));
+  panel.classList.remove('hidden');
+}
+async function refreshExtensions(page, tab) {
+  extensionRecords = await window.vantor.extensionsList().catch(() => []);
+  renderExtensionActions();
+  const box = page && page.querySelector('#extensions-list');
+  if (!box) return;
+  if (IS_PRIVATE_WINDOW) {
+    box.innerHTML = '<div class="empty compact">Unavailable in private windows.</div>';
+    return;
+  }
+  box.innerHTML = extensionRecords.length ? extensionRecords.map((ext) =>
+    '<div class="extension-row">' +
+      (ext.icon ? '<img src="' + esc(ext.icon) + '" alt="">'
+        : '<span class="extension-letter">' + esc((ext.name || 'E').slice(0, 1)) + '</span>') +
+      '<div class="grow"><div class="title">' + esc(ext.name) +
+        (ext.version ? ' <span class="meta">' + esc(ext.version) + '</span>' : '') + '</div>' +
+        '<div class="hint">' + esc(ext.error || ext.description ||
+          (ext.loaded ? 'Loaded' : ext.enabled ? 'Not loaded' : 'Off')) + '</div></div>' +
+      '<button class="switch' + (ext.enabled ? ' on' : '') + '" data-ext-toggle="' +
+        esc(ext.id) + '" aria-label="Enable extension"></button>' +
+      (ext.options ? '<button class="btn ghost" data-ext-options="' + esc(ext.id) +
+        '">Options</button>' : '') +
+      '<button class="btn ghost" data-ext-remove="' + esc(ext.id) + '">Remove</button>' +
+    '</div>').join('')
+    : '<div class="empty compact">No extensions.</div>';
+  box.querySelectorAll('[data-ext-toggle]').forEach((el) =>
+    el.addEventListener('click', async () => {
+      const ext = extensionRecords.find((x) => x.id === el.dataset.extToggle);
+      try {
+        extensionRecords = await window.vantor.extensionsSetEnabled(ext.id, !ext.enabled);
+        renderExtensionActions(); refreshExtensions(page, tab);
+      } catch (e) { toast(String((e && e.message) || e)); }
+    }));
+  box.querySelectorAll('[data-ext-options]').forEach((el) =>
+    el.addEventListener('click', () => window.vantor.extensionsOpenOptions(el.dataset.extOptions)));
+  box.querySelectorAll('[data-ext-remove]').forEach((el) =>
+    el.addEventListener('click', async () => {
+      extensionRecords = await window.vantor.extensionsRemove(el.dataset.extRemove);
+      renderExtensionActions(); refreshExtensions(page, tab);
+    }));
+}
+
+/* ---------------- sync UI ---------------- */
+function syncOpenTabs() {
+  return tabs.filter((t) => !t.private && !t.internal && /^https?:\/\//.test(t.url))
+    .map((t) => ({ title: t.title, url: t.url, pinned: !!t.pinned }));
+}
+async function applySyncedState(result) {
+  S = await window.vantor.getState();
+  applyTheme(); renderTabs(); syncChrome();
+  const tab = activeTab();
+  const openTabs = (result && result.openTabs) || [];
+  let opened = 0;
+  for (const item of openTabs) {
+    if (!tabs.some((t) => t.url === item.url)) {
+      newTab({ url: item.url, pinned: !!item.pinned, activate: false, lazy: true });
+      opened++;
+    }
+  }
+  if (tab && tab.internal === 'settings') renderSettings($('page'), tab);
+  toast(opened ? 'Synced. ' + opened + ' tab' + (opened === 1 ? '' : 's') + ' added.'
+    : 'Synced.');
+}
+function paintSyncStatus(page, st) {
+  const el = page && page.querySelector('#sync-status');
+  if (!el || !st) return;
+  el.textContent = st.lastStatus || 'Not set up';
+  const meta = page.querySelector('#sync-meta');
+  if (meta) {
+    meta.textContent = st.hasCode
+      ? (st.codeStored ? 'Code saved securely on this PC' : 'Code kept for this run only') +
+        (st.lastSyncAt ? ' · ' + new Date(st.lastSyncAt).toLocaleString() : '')
+      : 'No account. One code for your devices.';
+  }
+  const history = page.querySelector('#sync-history');
+  const auto = page.querySelector('#sync-auto');
+  if (history) history.classList.toggle('on', !!st.includeHistory);
+  if (auto) auto.classList.toggle('on', !!st.auto);
+}
+async function refreshSync(page) {
+  const st = await window.vantor.syncStatus().catch(() => null);
+  paintSyncStatus(page, st);
+  return st;
+}
+function wireSyncSettings(page, tab) {
+  const run = async (fn, after) => {
+    try {
+      const result = await fn();
+      await refreshSync(page);
+      if (after) await after(result);
+      return result;
+    } catch (e) {
+      toast(String((e && e.message) || e).replace(/^Error invoking remote method '[^']+': Error: /, ''));
+      await refreshSync(page);
+      return null;
+    }
+  };
+  page.querySelector('#sync-generate').addEventListener('click', () =>
+    run(() => window.vantor.syncGenerate(), async (result) => {
+      if (!result) return;
+      openModal('Sync code',
+        '<p class="modal-note">Enter this code on your other device. Keep it private.</p>' +
+        '<div class="sync-code">' + esc(result.code) + '</div>',
+        () => true, 'Done');
+    }));
+  page.querySelector('#sync-connect').addEventListener('click', () => {
+    openModal('Connect sync',
+      '<label>Sync code</label><input id="sync-code-input" autocomplete="off" placeholder="XXXX-XXXX-XXXX-XXXX-XXXX">',
+      (root) => {
+        const code = root.querySelector('#sync-code-input').value.trim();
+        if (!code) return false;
+        run(() => window.vantor.syncConnect(code));
+      }, 'Connect');
+  });
+  page.querySelector('#sync-show').addEventListener('click', async () => {
+    const code = await window.vantor.syncShowCode().catch(() => '');
+    openModal('Sync code', code
+      ? '<div class="sync-code">' + esc(code) + '</div>'
+      : '<p class="modal-note">No sync code set up.</p>', () => true, 'Done');
+  });
+  page.querySelector('#sync-push').addEventListener('click', () =>
+    run(() => window.vantor.syncPush(syncOpenTabs())));
+  page.querySelector('#sync-pull').addEventListener('click', () =>
+    run(() => window.vantor.syncPull(), applySyncedState));
+  page.querySelector('#sync-export').addEventListener('click', () =>
+    run(() => window.vantor.syncExport(syncOpenTabs())));
+  page.querySelector('#sync-import').addEventListener('click', () =>
+    run(() => window.vantor.syncImport(), async (result) => {
+      if (result && !result.cancelled) await applySyncedState(result);
+    }));
+  page.querySelector('#sync-disconnect').addEventListener('click', () =>
+    run(() => window.vantor.syncDisconnect()));
+  page.querySelector('#sync-history').addEventListener('click', async (e) => {
+    const on = !e.currentTarget.classList.contains('on');
+    await run(() => window.vantor.syncOptions({ includeHistory: on }));
+  });
+  page.querySelector('#sync-auto').addEventListener('click', async (e) => {
+    const on = !e.currentTarget.classList.contains('on');
+    await run(() => window.vantor.syncOptions({ auto: on }));
+  });
+  refreshSync(page);
+}
+
 function setRow(label, hint, controlHtml) {
   return '<div class="set-row"><div class="grow">' + esc(label) +
     (hint ? '<span class="hint">' + esc(hint) + '</span>' : '') + '</div>' + controlHtml + '</div>';
@@ -1032,10 +1381,16 @@ function renderSettings(page, tab) {
     '<option value="' + id + '"' + (s.engine === id ? ' selected' : '') + '>' + e.name + '</option>').join('');
   page.innerHTML = pageHead('Settings') +
     '<div class="group"><h2>Search</h2>' +
-      setRow('Search engine', 'Used by the address bar and homepage',
+      setRow('Search engine', 'Results provider',
         '<select id="set-engine">' + engineOptions + '</select>') +
-      setRow('Search suggestions', 'Live suggestions as you type', switchHtml('suggestions')) +
-      setRow('Suggestions in private tabs', 'Off by default (Firefox behaviour)', switchHtml('privateSuggestions')) +
+      setRow('New tab', '', '<select id="set-newtab">' +
+        '<option value="search"' + (s.newTabPage !== 'home' ? ' selected' : '') + '>VANTOR Search</option>' +
+        '<option value="home"' + (s.newTabPage === 'home' ? ' selected' : '') + '>Homepage</option></select>') +
+      setRow('Address bar search', '', '<select id="set-search-exp">' +
+        '<option value="engine"' + (s.searchExperience !== 'vantor' ? ' selected' : '') + '>Direct results</option>' +
+        '<option value="vantor"' + (s.searchExperience === 'vantor' ? ' selected' : '') + '>VANTOR Search</option></select>') +
+      setRow('Search suggestions', '', switchHtml('suggestions')) +
+      setRow('Suggestions in private tabs', '', switchHtml('privateSuggestions')) +
     '</div>' +
     '<div class="group"><h2>Appearance</h2>' +
       setRow('Theme', '', '<select id="set-theme">' +
@@ -1055,7 +1410,7 @@ function renderSettings(page, tab) {
       setRow('Frequently visited', '', switchHtml('homeFrequent')) +
       setRow('Recently visited', '', switchHtml('homeRecent')) +
       setRow('Top stories (BBC News)', 'Optional news section', switchHtml('homeNews')) +
-      setRow('Privacy stats', 'Blocked count and estimated savings on the new-tab page', switchHtml('homeStats')) +
+      setRow('Privacy stats', '', switchHtml('homeStats')) +
       setRow('Background', '', '<div class="accents">' + BACKGROUNDS.map((b, i) =>
         '<button class="accent-dot' + (s.homeBackground === i ? ' sel' : '') + '" data-bg="' + i +
         '" style="background:' + b + '" title="Background ' + (i + 1) + '"></button>').join('') + '</div>') +
@@ -1064,51 +1419,79 @@ function renderSettings(page, tab) {
       setRow('Continue where you left off', 'Reopen tabs from last time', switchHtml('restoreSession')) +
       setRow('Mobile site by default', 'New tabs request the mobile site', switchHtml('desktopDefault')) +
       setRow('Pop-ups', 'Allow sites to open pop-up windows', switchHtml('popups')) +
-      setRow('Bookmarks bar', 'Show under the address bar', switchHtml('bookmarkBar')) +
+      setRow('Bookmarks bar', '', switchHtml('bookmarkBar')) +
       setRow('Sidebar', 'Quick tools and notes', switchHtml('sidebar')) +
-      setRow('Force dark mode for web pages', 'Darken bright sites; per-site in shield', switchHtml('forceDarkPages')) +
-      setRow('Show download button on videos', 'Floating “Download this video” button on direct video files', switchHtml('videoDownloadButton')) +
-      setRow('Hardware acceleration', 'Uses the graphics chip; turn off if VANTOR crashes (applies after restart)', switchHtml('hardwareAcceleration')) +
+      setRow('Force dark mode for web pages', '', switchHtml('forceDarkPages')) +
+      setRow('Show download button on videos', '', switchHtml('videoDownloadButton')) +
+      setRow('Hardware acceleration', 'Restart to apply', switchHtml('hardwareAcceleration')) +
     '</div>' +
     '<div class="group"><h2>Ad &amp; tracker blocking</h2>' +
-      setRow('Shield blocking', blocklistSize + ' bundled domains + custom list', switchHtml('adBlock')) +
-      setRow('Strict blocking', 'Also block unknown third-party trackers', switchHtml('strictBlock')) +
-      setRow('Cosmetic filtering', 'Hide ad containers in pages', switchHtml('cosmetic')) +
-      setRow('Blocked in total', S.blockedTotal + ' requests blocked',
+      setRow('Shield blocking', '', switchHtml('adBlock')) +
+      setRow('Strict blocking', '', switchHtml('strictBlock')) +
+      setRow('Cosmetic filtering', '', switchHtml('cosmetic')) +
+      setRow('Blocked in total', '',
         '<button class="btn ghost" id="reset-counter">Reset</button>') +
-      setRow('Custom blocked domains', 'One domain per line',
+      setRow('Custom blocked domains', '',
         '<button class="btn ghost" id="edit-custom">Edit (' + S.customBlock.length + ')</button>') +
-      setRow('Allowlisted sites', 'Sites where blocking is off',
+      setRow('Allowlisted sites', '',
         '<button class="btn ghost" id="edit-allow">Edit (' + S.allowlist.length + ')</button>') +
     '</div>' +
     '<div class="group"><h2>Privacy &amp; security</h2>' +
-      setRow('HTTPS-first', 'Upgrade http:// to https:// where possible', switchHtml('httpsFirst')) +
-      setRow('Do Not Track', 'Send DNT and Sec-GPC headers', switchHtml('doNotTrack')) +
-      setRow('Cookies', 'Allow sites to store cookies', switchHtml('cookies')) +
-      setRow('Third-party cookies', 'Off blocks cross-site cookies', switchHtml('thirdPartyCookies')) +
-      setRow('JavaScript', 'Global default; per-site in the shield panel', switchHtml('javascript')) +
-      setRow('Site permissions', 'Camera, microphone and location decisions',
+      setRow('HTTPS-first', '', switchHtml('httpsFirst')) +
+      setRow('Do Not Track', '', switchHtml('doNotTrack')) +
+      setRow('Cookies', '', switchHtml('cookies')) +
+      setRow('Third-party cookies', '', switchHtml('thirdPartyCookies')) +
+      setRow('JavaScript', '', switchHtml('javascript')) +
+      setRow('Site permissions', '',
         '<button class="btn ghost" id="site-perms">Manage (' +
         Object.keys(S.sitePermissions).length + ')</button>') +
-      setRow('Permission default', 'When a site asks and no decision is saved',
+      setRow('Permission default', '',
         '<select id="set-permdefault"><option value="ask"' +
         (s.permissionDefault === 'ask' ? ' selected' : '') + '>Ask</option>' +
         '<option value="block"' + (s.permissionDefault === 'block' ? ' selected' : '') +
         '>Block</option></select>') +
-      setRow('Passwords', 'Encrypted vault (OS-backed); no autofill yet',
+      setRow('Passwords', 'Encrypted vault',
         '<button class="btn ghost" id="vault-open">Open vault</button>') +
-      setRow('Clear browsing data', 'History, cookies, cache, site data',
+      setRow('Clear browsing data', '',
         '<button class="btn danger" id="clear-data">Clear…</button>') +
     '</div>' +
     '<div class="group"><h2>Downloads</h2>' +
-      setRow('Download folder', 'Files save to your Windows Downloads folder',
+      setRow('Download folder', '',
         '<button class="btn ghost" id="open-downloads">Open list</button>') +
     '</div>' +
+    '<div class="group" id="settings-extensions"><h2>Extensions</h2>' +
+      '<div id="extensions-list"><div class="empty compact">Loading…</div></div>' +
+      setRow('Unpacked extension', 'Chrome folder with manifest.json',
+        '<button class="btn ghost" id="extension-add">Add</button>') +
+      '<div class="settings-note">Content scripts and popups run in normal windows. ' +
+      'Web Store install and some Chrome APIs are not supported by Electron.</div>' +
+    '</div>' +
+    '<div class="group" id="settings-sync"><h2>Sync</h2>' +
+      '<div class="set-row"><div class="grow"><div class="label">Status</div>' +
+      '<div class="hint" id="sync-meta"></div></div>' +
+      '<span id="sync-status" class="status-text">Loading…</span></div>' +
+      '<div class="button-row">' +
+        '<button class="btn" id="sync-generate">Create code</button>' +
+        '<button class="btn ghost" id="sync-connect">Enter code</button>' +
+        '<button class="btn ghost" id="sync-show">Show code</button>' +
+      '</div>' +
+      '<div class="button-row">' +
+        '<button class="btn ghost" id="sync-push">Push</button>' +
+        '<button class="btn ghost" id="sync-pull">Pull</button>' +
+        '<button class="btn ghost" id="sync-export">Export</button>' +
+        '<button class="btn ghost" id="sync-import">Import</button>' +
+        '<button class="btn ghost" id="sync-disconnect">Disconnect</button>' +
+      '</div>' +
+      setRow('History', '', '<button class="switch" id="sync-history" aria-label="Sync history"></button>') +
+      setRow('Automatic sync', 'Cloud push after changes', '<button class="switch" id="sync-auto" aria-label="Automatic sync"></button>') +
+      '<div class="settings-note">End-to-end encrypted. Private data never syncs.</div>' +
+    '</div>' +
     '<div class="group"><h2>About</h2>' +
-      setRow('VANTOR', 'Browse Beyond Limits — version <span id="app-ver">1.0.0</span>', '') +
-      setRow('Check for updates', '<span id="update-status">VANTOR also checks automatically after launch</span>',
+      '<div class="set-row"><div class="grow"><div class="label">VANTOR</div>' +
+      '<div class="hint">Version <span id="app-ver"></span></div></div></div>' +
+      setRow('Check for updates', '',
         '<button class="btn ghost" id="check-updates">Check now</button>') +
-      setRow('Open-source licences', 'Electron/Chromium (BSD), blocklist compilation notes',
+      setRow('Open-source licences', '',
         '<button class="btn ghost" id="licences">View</button>') +
     '</div></div>';
   window.vantor.appVersion().then((v) => {
@@ -1117,6 +1500,24 @@ function renderSettings(page, tab) {
   page.querySelector('#set-engine').addEventListener('change', (e) => {
     s.engine = e.target.value; persist(); toast('Search engine: ' + ENGINES[s.engine].name);
   });
+  page.querySelector('#set-newtab').addEventListener('change', (e) => {
+    s.newTabPage = e.target.value; persist();
+  });
+  page.querySelector('#set-search-exp').addEventListener('change', (e) => {
+    s.searchExperience = e.target.value; persist();
+  });
+  page.querySelector('#extension-add').addEventListener('click', async () => {
+    try {
+      extensionRecords = await window.vantor.extensionsAdd();
+      renderExtensionActions(); refreshExtensions(page, tab);
+    } catch (e) { toast(String((e && e.message) || e)); }
+  });
+  refreshExtensions(page, tab);
+  wireSyncSettings(page, tab);
+  if (tab.settingsSection) {
+    const target = page.querySelector('#settings-' + tab.settingsSection);
+    if (target) setTimeout(() => target.scrollIntoView({ block: 'start' }), 30);
+  }
   page.querySelector('#set-theme').addEventListener('change', (e) => {
     s.theme = e.target.value; persist(); applyTheme();
   });
@@ -1310,7 +1711,10 @@ async function init() {
   });
   const omni = $('omnibox');
   omni.addEventListener('focus', () => { omni.select(); updateSuggestions(); });
-  omni.addEventListener('input', updateSuggestions);
+  omni.addEventListener('input', () => {
+    $('omni-clear').style.visibility = omni.value ? 'visible' : 'hidden';
+    updateSuggestions();
+  });
   omni.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') {
       const item = sugSel >= 0 ? sugItems[sugSel] : null;
@@ -1358,6 +1762,18 @@ async function init() {
   document.querySelectorAll('[data-side]').forEach((el) =>
     el.addEventListener('click', () => renderSidebar(el.dataset.side)));
   renderSidebar('notes');
+  extensionRecords = await window.vantor.extensionsList().catch(() => []);
+  renderExtensionActions();
+  window.vantor.onExtensionsChanged((list) => {
+    extensionRecords = list || [];
+    renderExtensionActions();
+    const tab = activeTab();
+    if (tab && tab.internal === 'settings') refreshExtensions($('page'), tab);
+  });
+  window.vantor.onSyncStatus((st) => {
+    const tab = activeTab();
+    if (tab && tab.internal === 'settings') paintSyncStatus($('page'), st);
+  });
   window.vantor.onBlocked(({ webContentsId, count, total }) => {
     const tab = tabs.find((t) => t.webContentsId === webContentsId);
     if (typeof total === 'number') S.blockedTotal = total;
@@ -1740,11 +2156,11 @@ function privacyStatsHtml() {
   const secs = blocked * 0.1;
   const time = secs >= 3600 ? (secs / 3600).toFixed(1) + ' h'
     : secs >= 60 ? Math.round(secs / 60) + ' min' : Math.round(secs) + ' s';
-  return '<div class="section" style="max-width:640px"><h2>Privacy stats</h2>' +
+  return '<div class="section" style="max-width:640px">' +
     '<div class="stat-grid">' +
-    '<div class="stat"><b>' + blocked + '</b><span>trackers &amp; ads blocked</span></div>' +
-    '<div class="stat"><b>' + data + '</b><span>data saved (estimated)</span></div>' +
-    '<div class="stat"><b>' + time + '</b><span>time saved (estimated)</span></div>' +
+    '<div class="stat"><b>' + blocked + '</b><span>blocked</span></div>' +
+    '<div class="stat"><b>' + data + '</b><span>data saved*</span></div>' +
+    '<div class="stat"><b>' + time + '</b><span>time saved*</span></div>' +
     '</div></div>';
 }
 

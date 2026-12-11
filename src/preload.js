@@ -44,5 +44,22 @@ contextBridge.exposeInMainWorld('vantor', {
   guestPreloadPath: () => ipcRenderer.invoke('guest-preload-path'),
   videoButtonSetting: (enabled) => ipcRenderer.send('video-button-setting', !!enabled),
   onMediaDetected: (fn) => ipcRenderer.on('media-detected', (e, data) => fn(data)),
-  onMediaDownloadStarted: (fn) => ipcRenderer.on('media-download-started', (e, data) => fn(data))
+  onMediaDownloadStarted: (fn) => ipcRenderer.on('media-download-started', (e, data) => fn(data)),
+  extensionsList: () => ipcRenderer.invoke('extensions-list'),
+  extensionsAdd: () => ipcRenderer.invoke('extensions-add'),
+  extensionsSetEnabled: (id, enabled) => ipcRenderer.invoke('extensions-set-enabled', id, enabled),
+  extensionsRemove: (id) => ipcRenderer.invoke('extensions-remove', id),
+  extensionsOpenOptions: (id) => ipcRenderer.invoke('extensions-open-options', id),
+  onExtensionsChanged: (fn) => ipcRenderer.on('extensions-changed', (e, data) => fn(data)),
+  syncStatus: () => ipcRenderer.invoke('sync-status'),
+  syncGenerate: () => ipcRenderer.invoke('sync-generate'),
+  syncConnect: (code) => ipcRenderer.invoke('sync-connect', code),
+  syncShowCode: () => ipcRenderer.invoke('sync-show-code'),
+  syncOptions: (opts) => ipcRenderer.invoke('sync-options', opts),
+  syncDisconnect: () => ipcRenderer.invoke('sync-disconnect'),
+  syncPush: (openTabs) => ipcRenderer.invoke('sync-push', openTabs),
+  syncPull: () => ipcRenderer.invoke('sync-pull'),
+  syncExport: (openTabs) => ipcRenderer.invoke('sync-export', openTabs),
+  syncImport: () => ipcRenderer.invoke('sync-import'),
+  onSyncStatus: (fn) => ipcRenderer.on('sync-status', (e, data) => fn(data))
 });

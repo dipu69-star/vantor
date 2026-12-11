@@ -11,6 +11,7 @@ const fs = require('fs');
 const https = require('https');
 const http = require('http');
 const crypto = require('crypto');
+const syncCrypto = require('./sync');
 
 const APP_NAME = 'VANTOR';
 let win = null; // main (normal) window
@@ -83,6 +84,7 @@ const DEFAULT_SETTINGS = {
   downloadConfirm: false, restoreSession: true, desktopDefault: false,
   bookmarkBar: true, sidebar: false, forceDarkPages: false, homeStats: true,
   videoDownloadButton: true,
+  newTabPage: 'search', searchExperience: 'engine',
   hardwareAcceleration: true,
   permissionDefault: 'ask'
 };
@@ -90,7 +92,10 @@ let store = {
   settings: { ...DEFAULT_SETTINGS },
   bookmarks: [], folders: [], history: [], quickLinks: null,
   downloads: [], sessionTabs: [], allowlist: [], customBlock: [],
-  siteSettings: {}, sitePermissions: {}, blockedTotal: 0
+  siteSettings: {}, sitePermissions: {}, blockedTotal: 0,
+  searchHistory: [], extensions: [],
+  sync: { enabled: false, codeEnc: '', includeHistory: true, auto: false,
+    deviceId: '', lastSyncAt: 0, lastStatus: 'Not set up', lastDirection: '' }
 };
 function loadStore() {
   try {
@@ -101,6 +106,12 @@ function loadStore() {
   // Cap runaway collections so state stays small and saves stay fast.
   if (Array.isArray(store.history) && store.history.length > 5000) store.history.length = 5000;
   if (Array.isArray(store.downloads) && store.downloads.length > 200) store.downloads.length = 200;
+  if (!Array.isArray(store.searchHistory)) store.searchHistory = [];
+  if (!Array.isArray(store.extensions)) store.extensions = [];
+  store.sync = { enabled: false, codeEnc: '', includeHistory: true, auto: false,
+    deviceId: '', lastSyncAt: 0, lastStatus: 'Not set up', lastDirection: '',
+    ...(store.sync || {}) };
+  if (!store.sync.deviceId) store.sync.deviceId = crypto.randomUUID();
 }
 // Load early (before ready) so the hardware-acceleration setting and the
 // GPU-crash fallback can be applied in time.
@@ -140,6 +151,289 @@ function writeStore() {
 function flushStoreSync() {
   clearTimeout(saveTimer); saveTimer = null; saveFirstAt = 0;
   try { fs.writeFileSync(storePath(), JSON.stringify(store)); } catch (e) { /* ignore */ }
+}
+
+
+/* ---------------- extensions (unpacked, normal session only) ----------------
+ * Electron can load unpacked Chrome extensions into a session. Content
+ * scripts and extension pages work; some Chrome APIs (full browserAction
+ * behaviour, Web Store install/update, many MV3 service-worker APIs) are
+ * limited by Electron itself. VANTOR therefore shows real toolbar buttons
+ * for loaded extensions and opens their popup/options page when present,
+ * and labels the limit in Settings instead of faking support. Extensions
+ * are never loaded into private-window sessions. */
+const loadedExtensions = new Map(); // record id -> Electron Extension
+function extensionManifest(extPath) {
+  const file = path.join(extPath, 'manifest.json');
+  const manifest = JSON.parse(fs.readFileSync(file, 'utf8'));
+  if (!manifest || typeof manifest !== 'object' || !manifest.name) {
+    throw new Error('That folder does not contain a valid extension manifest.json.');
+  }
+  return manifest;
+}
+function extensionIconDataUrl(extPath, manifest) {
+  try {
+    const icons = manifest.icons || {};
+    const sizes = Object.keys(icons).map(Number).filter(Boolean).sort((a, b) => b - a);
+    let rel = sizes.length ? icons[String(sizes[0])] : null;
+    const action = manifest.action || manifest.browser_action || manifest.page_action || {};
+    if (!rel && typeof action.default_icon === 'string') rel = action.default_icon;
+    if (!rel && action.default_icon && typeof action.default_icon === 'object') {
+      const ks = Object.keys(action.default_icon).map(Number).filter(Boolean).sort((a, b) => b - a);
+      if (ks.length) rel = action.default_icon[String(ks[0])];
+    }
+    if (!rel) return '';
+    const file = path.resolve(extPath, String(rel));
+    if (!file.startsWith(path.resolve(extPath) + path.sep)) return '';
+    const buf = fs.readFileSync(file);
+    if (buf.length > 512 * 1024) return '';
+    const ext = path.extname(file).toLowerCase();
+    const mime = ext === '.svg' ? 'image/svg+xml' : ext === '.jpg' || ext === '.jpeg'
+      ? 'image/jpeg' : ext === '.webp' ? 'image/webp' : 'image/png';
+    return 'data:' + mime + ';base64,' + buf.toString('base64');
+  } catch (e) { return ''; }
+}
+function extensionRecord(extPath, manifest, existing) {
+  const action = manifest.action || manifest.browser_action || manifest.page_action || {};
+  return {
+    id: existing && existing.id ? existing.id : crypto.randomUUID(),
+    path: extPath,
+    enabled: existing ? existing.enabled !== false : true,
+    name: String(manifest.name || 'Extension').replace(/^__MSG_.*__$/, 'Extension'),
+    version: String(manifest.version || ''),
+    description: String(manifest.description || '').replace(/^__MSG_.*__$/, ''),
+    manifestVersion: Number(manifest.manifest_version || 2),
+    permissions: Array.isArray(manifest.permissions) ? manifest.permissions.map(String) : [],
+    hostPermissions: Array.isArray(manifest.host_permissions)
+      ? manifest.host_permissions.map(String) : [],
+    popup: action.default_popup ? String(action.default_popup) : '',
+    options: manifest.options_page ||
+      (manifest.options_ui && manifest.options_ui.page) || '',
+    icon: extensionIconDataUrl(extPath, manifest),
+    electronId: existing && existing.electronId ? existing.electronId : '',
+    error: ''
+  };
+}
+function publicExtensions() {
+  return (store.extensions || []).map((e) => ({
+    ...e, loaded: loadedExtensions.has(e.id)
+  }));
+}
+function broadcastExtensions() {
+  for (const r of windows.values()) {
+    if (!r.isPrivate && !r.win.isDestroyed()) {
+      try { r.win.webContents.send('extensions-changed', publicExtensions()); } catch (e) { /* ignore */ }
+    }
+  }
+}
+async function loadOneExtension(record) {
+  if (loadedExtensions.has(record.id)) return loadedExtensions.get(record.id);
+  const manifest = extensionManifest(record.path);
+  const fresh = extensionRecord(record.path, manifest, record);
+  Object.assign(record, fresh, { enabled: true, error: '' });
+  const loaded = await session.defaultSession.loadExtension(record.path, {
+    allowFileAccess: true
+  });
+  record.electronId = loaded.id;
+  loadedExtensions.set(record.id, loaded);
+  return loaded;
+}
+async function loadEnabledExtensions() {
+  for (const record of store.extensions || []) {
+    if (!record.enabled) continue;
+    try { await loadOneExtension(record); }
+    catch (e) {
+      record.error = String((e && e.message) || e);
+      crashLog('extension-load', e);
+    }
+  }
+  saveStore();
+  broadcastExtensions();
+}
+async function setExtensionEnabled(record, enabled) {
+  record.enabled = !!enabled;
+  record.error = '';
+  if (enabled) {
+    await loadOneExtension(record);
+  } else if (loadedExtensions.has(record.id)) {
+    const loaded = loadedExtensions.get(record.id);
+    try { session.defaultSession.removeExtension(loaded.id); } catch (e) { /* already gone */ }
+    loadedExtensions.delete(record.id);
+  }
+  saveStore();
+  broadcastExtensions();
+}
+
+/* ---------------- account-less encrypted sync ----------------
+ * Format: src/sync.js + SYNC-FORMAT.md (shared with Android). The code is
+ * stored only through OS-backed safeStorage when available; otherwise it
+ * is kept in memory for this run and the UI says so. Private senders are
+ * denied every sync IPC. */
+let syncCodeMemory = '';
+let syncTimer = null;
+let lastSyncPayloadHash = '';
+const SYNC_SETTING_KEYS = ['engine', 'theme', 'accent', 'textSize', 'homeShortcuts',
+  'homeFrequent', 'homeRecent', 'homeNews', 'homeBackground', 'homeStats',
+  'suggestions', 'privateSuggestions', 'adBlock', 'strictBlock', 'cosmetic',
+  'httpsFirst', 'doNotTrack', 'thirdPartyCookies', 'cookies', 'javascript',
+  'popups', 'forceZoom', 'restoreSession', 'desktopDefault', 'bookmarkBar',
+  'sidebar', 'forceDarkPages', 'videoDownloadButton', 'permissionDefault',
+  'newTabPage', 'searchExperience'];
+function syncStatus() {
+  const cfg = store.sync || {};
+  return {
+    enabled: !!cfg.enabled,
+    hasCode: !!(cfg.codeEnc || syncCodeMemory),
+    codeStored: !!cfg.codeEnc,
+    includeHistory: cfg.includeHistory !== false,
+    auto: !!cfg.auto,
+    lastSyncAt: Number(cfg.lastSyncAt || 0),
+    lastStatus: cfg.lastStatus || 'Not set up',
+    lastDirection: cfg.lastDirection || ''
+  };
+}
+function setSyncStatus(status, direction) {
+  store.sync.lastStatus = status;
+  if (direction) store.sync.lastDirection = direction;
+  saveStore();
+  for (const r of windows.values()) {
+    if (!r.isPrivate && !r.win.isDestroyed()) {
+      try { r.win.webContents.send('sync-status', syncStatus()); } catch (e) { /* ignore */ }
+    }
+  }
+}
+function storeSyncCode(code) {
+  const raw = syncCrypto.normalizeSyncCode(code);
+  syncCodeMemory = raw;
+  store.sync.enabled = true;
+  store.sync.codeEnc = '';
+  try {
+    if (safeStorage.isEncryptionAvailable()) {
+      store.sync.codeEnc = safeStorage.encryptString(raw).toString('base64');
+    }
+  } catch (e) { crashLog('sync-code-store', e); }
+  saveStore();
+  return syncStatus();
+}
+function readSyncCode() {
+  if (syncCodeMemory) return syncCodeMemory;
+  try {
+    if (store.sync.codeEnc && safeStorage.isEncryptionAvailable()) {
+      syncCodeMemory = safeStorage.decryptString(
+        Buffer.from(store.sync.codeEnc, 'base64'));
+      return syncCodeMemory;
+    }
+  } catch (e) { crashLog('sync-code-read', e); }
+  return '';
+}
+function portableSettings(source) {
+  const out = {};
+  for (const key of SYNC_SETTING_KEYS) {
+    if (source && source[key] !== undefined) out[key] = source[key];
+  }
+  return out;
+}
+function buildSyncPayload(openTabs) {
+  const tabs = Array.isArray(openTabs) && openTabs.length
+    ? openTabs : (store.sessionTabs || []).map((url) => ({ title: '', url, pinned: false }));
+  return {
+    version: syncCrypto.SYNC_VERSION,
+    updatedAt: Date.now(),
+    device: { id: store.sync.deviceId, name: 'Windows PC', platform: 'windows' },
+    bookmarks: (store.bookmarks || []).slice(0, 5000),
+    folders: store.folders || [],
+    history: store.sync.includeHistory === false
+      ? [] : (store.history || []).slice(0, 5000),
+    settings: portableSettings(store.settings),
+    quickLinks: store.quickLinks || [],
+    allowlist: store.allowlist || [],
+    customBlock: store.customBlock || [],
+    siteSettings: store.siteSettings || {},
+    openTabs: tabs.filter((t) => t && /^https?:\/\//.test(t.url || ''))
+      .slice(0, 50)
+      .map((t) => ({ title: String(t.title || ''), url: t.url, pinned: !!t.pinned }))
+  };
+}
+function mergeSyncPayload(payload) {
+  if (!payload || Number(payload.version) !== syncCrypto.SYNC_VERSION) {
+    throw new Error('Unsupported sync payload version.');
+  }
+  const bookmarkKey = (b) => String(b.url || '') + '\n' + String(b.folder || '');
+  const bookmarks = new Map();
+  for (const b of [...(store.bookmarks || []), ...(payload.bookmarks || [])]) {
+    if (b && /^https?:\/\//.test(b.url || '')) bookmarks.set(bookmarkKey(b), b);
+  }
+  store.bookmarks = [...bookmarks.values()].slice(0, 5000);
+  store.folders = [...new Set([...(store.folders || []), ...(payload.folders || [])]
+    .map(String).filter(Boolean))];
+  const history = new Map();
+  for (const h of [...(store.history || []), ...(payload.history || [])]) {
+    if (!h || !/^https?:\/\//.test(h.url || '')) continue;
+    const old = history.get(h.url);
+    if (!old || Number(h.time || 0) > Number(old.time || 0)) {
+      history.set(h.url, { ...old, ...h,
+        visits: Math.max(Number(old && old.visits || 0), Number(h.visits || 0), 1) });
+    }
+  }
+  store.history = [...history.values()]
+    .sort((a, b) => Number(b.time || 0) - Number(a.time || 0)).slice(0, 5000);
+  if (payload.settings && typeof payload.settings === 'object') {
+    store.settings = { ...store.settings, ...portableSettings(payload.settings) };
+  }
+  if (Array.isArray(payload.quickLinks)) store.quickLinks = payload.quickLinks.slice(0, 50);
+  if (Array.isArray(payload.allowlist)) {
+    store.allowlist = [...new Set([...(store.allowlist || []), ...payload.allowlist]
+      .map((d) => String(d).toLowerCase()).filter(Boolean))];
+  }
+  if (Array.isArray(payload.customBlock)) {
+    store.customBlock = [...new Set([...(store.customBlock || []), ...payload.customBlock]
+      .map((d) => String(d).toLowerCase()).filter(Boolean))];
+  }
+  if (payload.siteSettings && typeof payload.siteSettings === 'object') {
+    store.siteSettings = { ...(store.siteSettings || {}), ...payload.siteSettings };
+  }
+  refreshShieldSets();
+  saveStore();
+  return (payload.openTabs || []).filter((t) => t && /^https?:\/\//.test(t.url || ''))
+    .slice(0, 12);
+}
+function syncFetch(url, opts) {
+  return fetchWithTimeout(url, opts || {}, 15000);
+}
+async function syncPush(openTabs, automatic) {
+  const code = readSyncCode();
+  if (!code) throw new Error('Set up a sync code first.');
+  const payload = buildSyncPayload(openTabs);
+  const hash = crypto.createHash('sha256').update(JSON.stringify({
+    ...payload, updatedAt: 0
+  })).digest('hex');
+  if (automatic && hash === lastSyncPayloadHash) return syncStatus();
+  const envelope = syncCrypto.encryptPayload(code, payload);
+  await syncCrypto.cloudPush(code, envelope, syncFetch);
+  lastSyncPayloadHash = hash;
+  store.sync.lastSyncAt = Date.now();
+  setSyncStatus('Cloud sync uploaded', 'push');
+  return syncStatus();
+}
+async function syncPull() {
+  const code = readSyncCode();
+  if (!code) throw new Error('Set up a sync code first.');
+  const envelope = await syncCrypto.cloudPull(code, syncFetch);
+  const payload = syncCrypto.decryptEnvelope(code, envelope);
+  const openTabs = mergeSyncPayload(payload);
+  store.sync.lastSyncAt = Date.now();
+  setSyncStatus('Cloud sync downloaded', 'pull');
+  return { status: syncStatus(), openTabs };
+}
+function scheduleAutoSync() {
+  if (!store.sync || !store.sync.enabled || !store.sync.auto) return;
+  clearTimeout(syncTimer);
+  syncTimer = setTimeout(() => {
+    syncPush(null, true).catch((e) => {
+      store.sync.lastStatus = String((e && e.message) || e);
+      saveStore();
+    });
+  }, 30000);
 }
 
 /* ---------------- shield adblock ---------------- */
@@ -863,6 +1157,7 @@ app.whenReady().then(() => {
   refreshShieldSets();
   wireSession(session.defaultSession, false);
   wireSession(session.fromPartition('vantor-private'), true); // legacy in-window private tabs
+  loadEnabledExtensions().catch((e) => crashLog('extensions-ready', e));
   createWindow();
   setTimeout(() => { checkForUpdates(false); },
     Number(process.env.VANTOR_UPDATE_CHECK_DELAY_MS || 6000));
@@ -1023,8 +1318,11 @@ ipcMain.handle('get-state', (e) => {
   if (isPrivateSender(e.sender)) {
     // Sanitised copy: a private window never sees history, downloads,
     // restored tabs, notes or saved site decisions.
-    return { ...store, history: [], downloads: [], sessionTabs: [],
-      notes: '', siteSettings: {}, sitePermissions: {} };
+    return { ...store, bookmarks: [], folders: [], quickLinks: [],
+      history: [], downloads: [], sessionTabs: [],
+      notes: '', siteSettings: {}, sitePermissions: {}, searchHistory: [],
+      extensions: [], sync: { enabled: false, includeHistory: false, auto: false,
+        lastSyncAt: 0, lastStatus: 'Unavailable in private windows', lastDirection: '' } };
   }
   return store;
 });
@@ -1032,11 +1330,14 @@ ipcMain.on('save-state', (e, partial) => {
   if (isPrivateSender(e.sender)) return; // private windows write nothing
   try {
     if (partial && typeof partial === 'object') {
-      store = { ...store, ...partial, settings: { ...DEFAULT_SETTINGS, ...(partial.settings || store.settings) } };
+      const mainOwned = { extensions: store.extensions, sync: store.sync };
+      store = { ...store, ...partial, ...mainOwned,
+        settings: { ...DEFAULT_SETTINGS, ...(partial.settings || store.settings) } };
       if (Array.isArray(store.history) && store.history.length > 5000) store.history.length = 5000;
       if (Array.isArray(store.downloads) && store.downloads.length > 200) store.downloads.length = 200;
       refreshShieldSets();
       saveStore();
+      scheduleAutoSync();
     }
   } catch (err) { crashLog('save-state', err); }
 });
@@ -1114,6 +1415,150 @@ ipcMain.on('clear-private', async (e) => {
     await ses.clearStorageData();
     await ses.clearCache();
   } catch (e) { /* private data is in-memory anyway */ }
+});
+
+
+/* ---------------- extensions + sync IPC ---------------- */
+ipcMain.handle('extensions-list', (e) =>
+  isPrivateSender(e.sender) ? [] : publicExtensions());
+ipcMain.handle('extensions-add', async (e) => {
+  if (isPrivateSender(e.sender)) throw new Error('Extensions are unavailable in private windows.');
+  const rec = recordForSender(e.sender);
+  const picked = await dialog.showOpenDialog(rec ? rec.win : win, {
+    title: 'Choose an unpacked extension folder',
+    properties: ['openDirectory']
+  });
+  if (picked.canceled || !picked.filePaths.length) return publicExtensions();
+  const extPath = picked.filePaths[0];
+  const manifest = extensionManifest(extPath);
+  let record = (store.extensions || []).find((x) => x.path === extPath);
+  if (!record) {
+    record = extensionRecord(extPath, manifest, null);
+    store.extensions.push(record);
+  } else {
+    Object.assign(record, extensionRecord(extPath, manifest, record));
+  }
+  await setExtensionEnabled(record, true);
+  return publicExtensions();
+});
+ipcMain.handle('extensions-set-enabled', async (e, id, enabled) => {
+  if (isPrivateSender(e.sender)) throw new Error('Extensions are unavailable in private windows.');
+  const record = (store.extensions || []).find((x) => x.id === id);
+  if (!record) throw new Error('Extension not found.');
+  await setExtensionEnabled(record, !!enabled);
+  return publicExtensions();
+});
+ipcMain.handle('extensions-remove', async (e, id) => {
+  if (isPrivateSender(e.sender)) throw new Error('Extensions are unavailable in private windows.');
+  const record = (store.extensions || []).find((x) => x.id === id);
+  if (record && loadedExtensions.has(record.id)) {
+    try { session.defaultSession.removeExtension(loadedExtensions.get(record.id).id); }
+    catch (err) { /* already gone */ }
+    loadedExtensions.delete(record.id);
+  }
+  store.extensions = (store.extensions || []).filter((x) => x.id !== id);
+  saveStore(); broadcastExtensions();
+  return publicExtensions();
+});
+ipcMain.handle('extensions-open-options', (e, id) => {
+  if (isPrivateSender(e.sender)) return false;
+  const record = (store.extensions || []).find((x) => x.id === id);
+  if (!record || !record.electronId || !record.options) return false;
+  e.sender.send('open-tab', {
+    url: 'chrome-extension://' + record.electronId + '/' +
+      String(record.options).replace(/^\/+/, '')
+  });
+  return true;
+});
+
+ipcMain.handle('sync-status', (e) => isPrivateSender(e.sender)
+  ? { enabled: false, hasCode: false, codeStored: false, includeHistory: false,
+      auto: false, lastSyncAt: 0, lastStatus: 'Unavailable in private windows',
+      lastDirection: '' }
+  : syncStatus());
+ipcMain.handle('sync-generate', (e) => {
+  if (isPrivateSender(e.sender)) throw new Error('Sync is unavailable in private windows.');
+  const code = syncCrypto.generateSyncCode();
+  const status = storeSyncCode(code);
+  setSyncStatus('Sync code created', '');
+  return { code, status };
+});
+ipcMain.handle('sync-connect', (e, code) => {
+  if (isPrivateSender(e.sender)) throw new Error('Sync is unavailable in private windows.');
+  const raw = syncCrypto.normalizeSyncCode(code);
+  if (raw.length < 16) throw new Error('Enter the full sync code.');
+  const status = storeSyncCode(raw);
+  setSyncStatus('Sync code saved', '');
+  return status;
+});
+ipcMain.handle('sync-show-code', (e) => {
+  if (isPrivateSender(e.sender)) return '';
+  const code = readSyncCode();
+  return code ? syncCrypto.formatSyncCode(code) : '';
+});
+ipcMain.handle('sync-options', (e, opts) => {
+  if (isPrivateSender(e.sender)) throw new Error('Sync is unavailable in private windows.');
+  if (opts && typeof opts === 'object') {
+    if (opts.includeHistory !== undefined) store.sync.includeHistory = !!opts.includeHistory;
+    if (opts.auto !== undefined) store.sync.auto = !!opts.auto;
+  }
+  saveStore();
+  return syncStatus();
+});
+ipcMain.handle('sync-disconnect', (e) => {
+  if (isPrivateSender(e.sender)) throw new Error('Sync is unavailable in private windows.');
+  syncCodeMemory = '';
+  store.sync = { ...store.sync, enabled: false, codeEnc: '', auto: false,
+    lastStatus: 'Not set up', lastDirection: '' };
+  saveStore();
+  return syncStatus();
+});
+ipcMain.handle('sync-push', async (e, openTabs) => {
+  if (isPrivateSender(e.sender)) throw new Error('Sync is unavailable in private windows.');
+  try { return await syncPush(openTabs, false); }
+  catch (err) { setSyncStatus(String((err && err.message) || err), 'push'); throw err; }
+});
+ipcMain.handle('sync-pull', async (e) => {
+  if (isPrivateSender(e.sender)) throw new Error('Sync is unavailable in private windows.');
+  try { return await syncPull(); }
+  catch (err) { setSyncStatus(String((err && err.message) || err), 'pull'); throw err; }
+});
+ipcMain.handle('sync-export', async (e, openTabs) => {
+  if (isPrivateSender(e.sender)) throw new Error('Sync is unavailable in private windows.');
+  const code = readSyncCode();
+  if (!code) throw new Error('Set up a sync code first.');
+  const rec = recordForSender(e.sender);
+  const picked = await dialog.showSaveDialog(rec ? rec.win : win, {
+    title: 'Export encrypted VANTOR sync file',
+    defaultPath: 'vantor-sync.vantorsync',
+    filters: [{ name: 'VANTOR sync', extensions: ['vantorsync'] }]
+  });
+  if (picked.canceled || !picked.filePath) return { cancelled: true, status: syncStatus() };
+  const envelope = syncCrypto.encryptPayload(code, buildSyncPayload(openTabs));
+  fs.writeFileSync(picked.filePath, JSON.stringify(envelope, null, 2));
+  store.sync.lastSyncAt = Date.now();
+  setSyncStatus('Encrypted sync file exported', 'export');
+  return { cancelled: false, status: syncStatus() };
+});
+ipcMain.handle('sync-import', async (e) => {
+  if (isPrivateSender(e.sender)) throw new Error('Sync is unavailable in private windows.');
+  const code = readSyncCode();
+  if (!code) throw new Error('Enter the sync code first.');
+  const rec = recordForSender(e.sender);
+  const picked = await dialog.showOpenDialog(rec ? rec.win : win, {
+    title: 'Import encrypted VANTOR sync file',
+    properties: ['openFile'],
+    filters: [{ name: 'VANTOR sync', extensions: ['vantorsync', 'json'] }]
+  });
+  if (picked.canceled || !picked.filePaths.length) {
+    return { cancelled: true, status: syncStatus(), openTabs: [] };
+  }
+  const envelope = JSON.parse(fs.readFileSync(picked.filePaths[0], 'utf8'));
+  const payload = syncCrypto.decryptEnvelope(code, envelope);
+  const openTabs = mergeSyncPayload(payload);
+  store.sync.lastSyncAt = Date.now();
+  setSyncStatus('Encrypted sync file imported', 'import');
+  return { cancelled: false, status: syncStatus(), openTabs };
 });
 
 /* ---------------- QR, screenshot, password vault ---------------- */

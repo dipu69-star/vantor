@@ -13,6 +13,16 @@ management, shield ad & tracker blocking, privacy controls and UI.
 - **Private tabs**: separate in-memory session, deep-violet theme, no
   history saved, data cleared when the last private tab closes.
   Private browsing does not make you anonymous online — the UI says so.
+- **VANTOR Search**: clean branded search page with live suggestions,
+  All/Images/Videos/News/Maps categories and clearable recent searches.
+  Results open on the chosen engine; VANTOR does not scrape results.
+- **Extensions**: load unpacked Chrome extension folders, enable/disable/
+  remove them, use toolbar popup/options where Electron supports them.
+  Normal windows only.
+- **Sync**: account-less sync code with client-side AES-256-GCM encryption
+  for bookmarks, optional history, settings and open tabs. Encrypted
+  export/import works now; cloud sync uses Firestore `vantorSync/{hash}`
+  once the project owner adds the documented rule. See `SYNC-FORMAT.md`.
 - **Omnibox**: live suggestions from your chosen engine
   (Google/Bing/DuckDuckGo/Brave), history/bookmark matches, clipboard
   paste-and-go, domain-vs-search detection, refine arrows
@@ -85,7 +95,11 @@ and publishes `VANTOR-Setup.exe` to the `v1.0.0-pc` GitHub release.
 - Translate uses Google Translate in a new tab.
 - Force dark mode is a CSS filter; some sites may look imperfect.
 - News is a single public RSS source (BBC News).
-- No sync/accounts — all data stays on this PC by design.
+- Sync is account-less and end-to-end encrypted, but cloud sync is
+  currently blocked by the live Firebase rules; encrypted export/import
+  is the working transfer path until the owner adds the sync rule.
+- Extensions must be unpacked folders. Chrome Web Store install/update
+  and some Chrome extension APIs are not supported by Electron.
 
 ## Licences
 
