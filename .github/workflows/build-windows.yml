@@ -1,0 +1,51 @@
+name: Build VANTOR Windows installer
+
+permissions:
+  contents: write
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  windows-installer:
+    name: Windows installer (NSIS EXE)
+    runs-on: windows-latest
+    steps:
+      - name: Check out the repo
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Build the Windows installer
+        run: npm run dist
+
+      - name: Show installer size
+        shell: pwsh
+        run: Get-ChildItem dist -Filter *.exe | Select-Object Name, Length
+
+      - name: Publish installer to the v1.0.0-pc release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view v1.0.0-pc --repo dipu69-star/vantor 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create v1.0.0-pc --repo dipu69-star/vantor --title "VANTOR for Windows 1.0.0" --notes "VANTOR - Browse Beyond Limits. Windows desktop browser: tabs, private tabs, live search suggestions, strict shield ad & tracker blocking, bookmarks, history, downloads and full settings. Download VANTOR-Setup.exe and run it. The installer is unsigned, so Windows SmartScreen may warn: click More info, then Run anyway."
+          }
+          gh release upload v1.0.0-pc dist/VANTOR-Setup.exe --clobber --repo dipu69-star/vantor
+
+      - name: Upload the installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: VANTOR-windows-installer
+          path: dist/VANTOR-Setup.exe
+          if-no-files-found: error
