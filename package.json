@@ -16,9 +16,9 @@
       "createStartMenuShortcut": true,
       "oneClick": false,
       "perMachine": false,
-      "shortcutName": "V browser"
+      "shortcutName": "Vero"
     },
-    "productName": "V browser",
+    "productName": "Vero",
     "win": {
       "artifactName": "VANTOR-Setup.${ext}",
       "icon": "build/icon.ico",
@@ -37,7 +37,7 @@
     ],
     "removePackageScripts": true
   },
-  "description": "V browser \u2014 Browse Beyond Limits. A premium desktop web browser.",
+  "description": "Vero \u2014 Browse Beyond Limits. A premium desktop web browser.",
   "devDependencies": {
     "electron": "^33.2.1",
     "electron-builder": "^25.1.8"
@@ -50,7 +50,7 @@
     "dist:dir": "electron-builder --dir",
     "start": "electron ."
   },
-  "version": "1.5.0",
+  "version": "1.5.1",
   "dependencies": {
     "qrcode": "^1.5.4"
   }

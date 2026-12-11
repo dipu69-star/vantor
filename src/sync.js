@@ -1,6 +1,6 @@
 'use strict';
 /*
- * V browser account-less sync format v1.
+ * Vero account-less sync format v1.
  * The sync code is the only secret. It is never sent to the server:
  * Firestore only sees a SHA-256 document id and an AES-256-GCM envelope.
  * Keep this byte-for-byte compatible with Android; see SYNC-FORMAT.md.
@@ -31,7 +31,7 @@ function generateSyncCode() {
 function assertSyncCode(code) {
   const raw = normalizeSyncCode(code);
   if (raw.length < 16 || raw.length > 64) {
-    throw new Error('Enter the full V browser sync code (at least 16 characters).');
+    throw new Error('Enter the full Vero sync code (at least 16 characters).');
   }
   return raw;
 }
@@ -68,7 +68,7 @@ function encryptPayload(code, payload) {
 function decryptEnvelope(code, envelope) {
   if (!envelope || envelope.format !== 'vantor-sync' ||
       Number(envelope.version) !== SYNC_VERSION) {
-    throw new Error('This is not a supported V browser sync file.');
+    throw new Error('This is not a supported Vero sync file.');
   }
   const documentId = syncDocumentId(code);
   if (envelope.documentId && envelope.documentId !== documentId) {
@@ -109,7 +109,7 @@ function firestoreDocument(envelope) {
 function parseFirestoreDocument(doc) {
   const value = doc && doc.fields && doc.fields.envelope &&
     doc.fields.envelope.stringValue;
-  if (!value) throw new Error('No V browser sync data was found for that code.');
+  if (!value) throw new Error('No Vero sync data was found for that code.');
   return JSON.parse(value);
 }
 async function cloudPush(code, envelope, fetchImpl) {

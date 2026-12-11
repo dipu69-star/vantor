@@ -1,6 +1,6 @@
 'use strict';
-/* V browser Search data layer.
- * Results are rendered in V browser's own UI. Data comes only from official
+/* Vero Search data layer.
+ * Results are rendered in Vero's own UI. Data comes only from official
  * APIs with the user's own key for full results — Tavily (free, no card),
  * Serper (free credits, no card) or Brave (may require a card) — or
  * DuckDuckGo Instant Answer + Wikipedia (no key) for a limited answer.

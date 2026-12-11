@@ -1,6 +1,6 @@
 'use strict';
 /*
- * V browser for Windows — main process.
+ * Vero for Windows — main process.
  * Chromium engine via Electron; tabs are <webview> guests in the
  * renderer, everything around them (shield blocking, downloads,
  * permissions, suggestions, news, persistence) lives here.
@@ -14,7 +14,7 @@ const crypto = require('crypto');
 const syncCrypto = require('./sync');
 const searchData = require('./search');
 
-const APP_NAME = 'V browser';
+const APP_NAME = 'Vero';
 // Renamed from VANTOR in 1.3.1: productName changed, so pin userData to the
 // pre-rename folder — bookmarks/history/settings/vault must carry over and
 // install-over updates must keep working. appId is unchanged too.
@@ -128,7 +128,7 @@ function loadStore() {
       keys
     };
   }
-  // 1.3: results open in V browser's own UI by default (user correction).
+  // 1.3: results open in Vero's own UI by default (user correction).
   // One-time migration; afterwards the Settings choice is respected.
   if (!store.searchUiV13) {
     store.searchUiV13 = true;
@@ -184,7 +184,7 @@ function flushStoreSync() {
  * Electron can load unpacked Chrome extensions into a session. Content
  * scripts and extension pages work; some Chrome APIs (full browserAction
  * behaviour, Web Store install/update, many MV3 service-worker APIs) are
- * limited by Electron itself. V browser therefore shows real toolbar buttons
+ * limited by Electron itself. Vero therefore shows real toolbar buttons
  * for loaded extensions and opens their popup/options page when present,
  * and labels the limit in Settings instead of faking support. Extensions
  * are never loaded into private-window sessions. */
@@ -771,7 +771,7 @@ function wireSession(ses, isPrivate) {
         type: 'question', buttons: ['Allow', 'Block'], defaultId: 1, cancelId: 1,
         title: 'Permission request',
         message: host + ' wants to use your ' + label + '.',
-        detail: 'V browser will remember your choice for this site. You can change it later in Settings > Site settings.'
+        detail: 'Vero will remember your choice for this site. You can change it later in Settings > Site settings.'
       }, windowForGuest(webContents.id));
       const decision = response === 0 ? 'allow' : 'block';
       store.sitePermissions[key] = decision;
@@ -1091,8 +1091,8 @@ async function downloadAndInstallUpdate(parent) {
     if (process.env.VANTOR_UPDATE_TEST_NO_LAUNCH === '1') return; // headless test hook
     const { response } = await showBox({
       type: 'info', title: 'Update downloaded',
-      message: 'V browser ' + m.pcVersion + ' is downloaded and ready.',
-      detail: 'Install now? V browser will close and the installer will open. ' +
+      message: 'Vero ' + m.pcVersion + ' is downloaded and ready.',
+      detail: 'Install now? Vero will close and the installer will open. ' +
         'Your tabs, bookmarks and settings are kept.',
       buttons: ['Install now', 'Later'], defaultId: 0, cancelId: 1
     }, parent);
@@ -1129,10 +1129,10 @@ async function checkForUpdates(manual, parent) {
         return true; // snoozed; Settings still shows it
       }
       const { response } = await showBox({
-        type: 'info', title: 'V browser update available',
-        message: 'V browser ' + m.pcVersion + ' is available (you have ' + app.getVersion() + ').',
+        type: 'info', title: 'Vero update available',
+        message: 'Vero ' + m.pcVersion + ' is available (you have ' + app.getVersion() + ').',
         detail: (m.pcNotes || m.notes || '') +
-          '\n\nDownload and install it inside V browser, or choose Later.',
+          '\n\nDownload and install it inside Vero, or choose Later.',
         buttons: ['Download and install', 'Later', 'Open download page'],
         defaultId: 0, cancelId: 1
       }, parent);
@@ -1146,11 +1146,11 @@ async function checkForUpdates(manual, parent) {
     }
     updateManifest = null;
     setUpdateState({ status: 'uptodate', version: app.getVersion(), error: '' });
-    if (manual) await showBox({ type: 'info', title: 'V browser', message: 'V browser is up to date (' + app.getVersion() + ').', buttons: ['OK'] }, parent);
+    if (manual) await showBox({ type: 'info', title: 'Vero', message: 'Vero is up to date (' + app.getVersion() + ').', buttons: ['OK'] }, parent);
     return false;
   } catch (e) {
     setUpdateState({ status: 'error', error: 'Could not check for updates.' });
-    if (manual) await showBox({ type: 'warning', title: 'V browser', message: 'Could not check for updates. Check your connection and try again.', buttons: ['OK'] }, parent);
+    if (manual) await showBox({ type: 'warning', title: 'Vero', message: 'Could not check for updates. Check your connection and try again.', buttons: ['OK'] }, parent);
     return false;
   }
 }
@@ -1372,7 +1372,7 @@ ipcMain.on('save-state', (e, partial) => {
 ipcMain.handle('suggestions', (e, engine, query) =>
   isPrivateSender(e.sender) ? [] : fetchSuggestions(engine, query));
 
-/* ---------------- V browser Search results (own UI) ----------------
+/* ---------------- Vero Search results (own UI) ----------------
  * Full results come from an official Search API with the user's own key:
  * Tavily (free, no card), Serper (free credits) or Brave (may require a
  * card). Keys are stored only through OS-backed safeStorage (DPAPI on
@@ -1591,7 +1591,7 @@ ipcMain.handle('search-key-test', async (e, provider, key) => {
   const raw = String(key || '').trim() || readSearchKey(provider);
   if (!raw) return { ok: false, error: 'no-key' };
   try {
-    const data = await providerSearch(provider, raw, 'V browser browser', 'all');
+    const data = await providerSearch(provider, raw, 'Vero browser', 'all');
     return { ok: true, count: data.results.length };
   } catch (err) {
     return { ok: false, error: err.status === 401 || err.status === 403
@@ -1785,9 +1785,9 @@ ipcMain.handle('sync-export', async (e, openTabs) => {
   if (!code) throw new Error('Set up a sync code first.');
   const rec = recordForSender(e.sender);
   const picked = await dialog.showSaveDialog(rec ? rec.win : win, {
-    title: 'Export encrypted V browser sync file',
+    title: 'Export encrypted Vero sync file',
     defaultPath: 'vantor-sync.vantorsync',
-    filters: [{ name: 'V browser sync', extensions: ['vantorsync'] }]
+    filters: [{ name: 'Vero sync', extensions: ['vantorsync'] }]
   });
   if (picked.canceled || !picked.filePath) return { cancelled: true, status: syncStatus() };
   const envelope = syncCrypto.encryptPayload(code, buildSyncPayload(openTabs));
@@ -1802,9 +1802,9 @@ ipcMain.handle('sync-import', async (e) => {
   if (!code) throw new Error('Enter the sync code first.');
   const rec = recordForSender(e.sender);
   const picked = await dialog.showOpenDialog(rec ? rec.win : win, {
-    title: 'Import encrypted V browser sync file',
+    title: 'Import encrypted Vero sync file',
     properties: ['openFile'],
-    filters: [{ name: 'V browser sync', extensions: ['vantorsync', 'json'] }]
+    filters: [{ name: 'Vero sync', extensions: ['vantorsync', 'json'] }]
   });
   if (picked.canceled || !picked.filePaths.length) {
     return { cancelled: true, status: syncStatus(), openTabs: [] };
