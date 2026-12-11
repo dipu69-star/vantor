@@ -1,5 +1,5 @@
 'use strict';
-/* VANTOR for Windows — renderer (browser chrome + internal pages). */
+/* V browser for Windows — renderer (browser chrome + internal pages). */
 const $ = (id) => document.getElementById(id);
 const ENGINES = {
   google: { name: 'Google', search: 'https://www.google.com/search?q=%s',
@@ -137,7 +137,7 @@ function vantorResultsUrl(q, category) {
   return 'vantor://results?q=' + encodeURIComponent(q || '') +
     '&cat=' + encodeURIComponent(category || 'all');
 }
-// Search entry point: VANTOR's own results UI by default; the engine's
+// Search entry point: V browser's own results UI by default; the engine's
 // own page only when the user chose "Engine page" in Settings. Maps
 // always opens the engine page (marked with an external arrow in UI).
 function submitSearch(tab, query, category) {
@@ -350,10 +350,10 @@ function navigate(tab, input, replace) {
       tab.searchQuery = parsed.searchParams.get('q') || '';
       tab.searchCategory = parsed.searchParams.get('cat') || 'all';
     }
-    tab.title = { home: 'New tab', search: 'VANTOR Search',
-      results: (tab.searchQuery ? tab.searchQuery + ' — VANTOR Search' : 'VANTOR Search'),
+    tab.title = { home: 'New tab', search: 'V browser Search',
+      results: (tab.searchQuery ? tab.searchQuery + ' — V browser Search' : 'V browser Search'),
       bookmarks: 'Bookmarks',
-      history: 'History', downloads: 'Downloads', settings: 'Settings' }[tab.internal] || 'VANTOR';
+      history: 'History', downloads: 'Downloads', settings: 'Settings' }[tab.internal] || 'V browser';
     if (tab.id === activeId) renderPage();
   } else {
     tab.internal = null; tab.url = url;
@@ -558,7 +558,7 @@ function buildShield(panel) {
   const tab = activeTab();
   const host = hostOf(tab.url);
   panel.innerHTML = '<h3>&#128737; Shield</h3><div class="sub">' +
-    esc(tab.internal ? 'VANTOR page' : host) + '</div>';
+    esc(tab.internal ? 'V browser page' : host) + '</div>';
   const stats = document.createElement('div');
   stats.className = 'stat-grid';
   stats.innerHTML = '<div class="stat"><b>' + tab.blocked + '</b><span>here</span></div>' +
@@ -629,7 +629,7 @@ function buildMenu(panel) {
   if (IS_PRIVATE_WINDOW) {
     menuRow(panel, '&#10697;', 'New normal window', '', () => window.vantor.openNormalWindow());
   }
-  menuRow(panel, '&#128269;', 'VANTOR Search', '', () => navigate(tab, 'vantor://search'));
+  menuRow(panel, '&#128269;', 'V browser Search', '', () => navigate(tab, 'vantor://search'));
   menuRow(panel, '&#9734;', 'Bookmarks', 'Ctrl+Shift+O', () => navigate(tab, 'vantor://bookmarks'));
   menuRow(panel, '&#128337;', 'History', 'Ctrl+H', () => navigate(tab, 'vantor://history'));
   menuRow(panel, '&#11015;', 'Downloads', 'Ctrl+J', () => navigate(tab, 'vantor://downloads'));
@@ -770,7 +770,7 @@ function renderError(page, tab) {
     '<p style="color:var(--muted);line-height:1.6">' +
     (info.crashed
       ? 'The page ran out of memory or hit a graphics problem and was stopped. ' +
-        'VANTOR itself is fine — reload the tab to continue.'
+        'V browser itself is fine — reload the tab to continue.'
       : 'Check your connection and the address, then try again.') +
     (info.desc ? ' (' + esc(info.desc) + (info.code ? ', ' + esc(info.code) : '') + ')' : '') + '</p>' +
     '<div style="display:flex;gap:10px;margin-top:18px">' +
@@ -815,8 +815,8 @@ function renderHome(page, tab) {
   const frequent = [...S.history].sort((a, b) => (b.visits || 1) - (a.visits || 1)).slice(0, 6);
   const recent = S.history.slice(0, 6);
   page.innerHTML = '<div class="page-inner home">' +
-    '<img class="logo-img" src="../../assets/icon.png" alt="VANTOR">' +
-    '<div class="wordmark">VANTOR</div>' +
+    '<img class="logo-img" src="../../assets/icon.png" alt="V browser">' +
+    '<div class="wordmark">V browser</div>' +
     '<div class="datetime" id="home-clock">' + esc(now.toLocaleDateString(undefined,
       { weekday: 'long', day: 'numeric', month: 'long' })) + ' &middot; ' +
       esc(now.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })) + '</div>' +
@@ -1112,9 +1112,9 @@ function renderDownloads(page, tab) {
 }
 
 
-/* ---------------- VANTOR Search ----------------
+/* ---------------- V browser Search ----------------
  * A clean branded search page. Results are opened on the user's chosen
- * engine — VANTOR does not scrape or proxy result pages. */
+ * engine — V browser does not scrape or proxy result pages. */
 function renderSearch(page, tab) {
   const q = tab.searchQuery || '';
   const category = SEARCH_CATEGORIES.some(([id]) => id === tab.searchCategory)
@@ -1122,8 +1122,8 @@ function renderSearch(page, tab) {
   const recent = (!tab.private && !IS_PRIVATE_WINDOW)
     ? (S.searchHistory || []).slice(0, 8) : [];
   page.innerHTML = '<div class="page-inner search-page">' +
-    '<img class="logo-img small" src="../../assets/icon.png" alt="VANTOR">' +
-    '<div class="search-wordmark">VANTOR <span>Search</span></div>' +
+    '<img class="logo-img small" src="../../assets/icon.png" alt="V browser">' +
+    '<div class="search-wordmark">V browser <span>Search</span></div>' +
     '<form class="home-search search-main" id="vantor-search-form">' +
       '<span class="search-ico">&#128269;</span>' +
       '<input id="vantor-search-q" value="' + esc(q) + '" placeholder="Search the web" autocomplete="off">' +
@@ -1141,7 +1141,7 @@ function renderSearch(page, tab) {
           '<span>&#128337;</span><span>' + esc(r.q) + '</span></button>').join('') +
         '</div>'
       : '') +
-    '<div class="search-engine-note">Results in VANTOR &middot; Maps opens ' +
+    '<div class="search-engine-note">Results in V browser &middot; Maps opens ' +
       esc((ENGINES[settings().engine] || ENGINES.google).name) + ' &#8599;</div>' +
     '</div>';
   const input = page.querySelector('#vantor-search-q');
@@ -1151,7 +1151,7 @@ function renderSearch(page, tab) {
   const submit = (cat) => {
     const query = input.value.trim();
     if (!query) { input.focus(); return; }
-    // VANTOR Search always lands on VANTOR's own results page
+    // V browser Search always lands on V browser's own results page
     // (Maps opens the engine page, marked ↗ on its chip).
     recordRecentSearch(query);
     if ((cat || category) === 'maps') navigate(tab, searchUrl(query, 'maps'));
@@ -1202,8 +1202,8 @@ function renderSearch(page, tab) {
 }
 
 
-/* ---------------- VANTOR Search results (own UI) ----------------
- * Line-by-line results in VANTOR's own design — never another engine's
+/* ---------------- V browser Search results (own UI) ----------------
+ * Line-by-line results in V browser's own design — never another engine's
  * page. Data: Brave Search API with the user's free key, else the
  * limited DuckDuckGo + Wikipedia answer, labelled honestly. */
 let resultsToken = 0;
@@ -1236,7 +1236,7 @@ function renderResults(page, tab) {
   const engineName = (ENGINES[settings().engine] || ENGINES.google).name;
   page.innerHTML = '<div class="page-inner results-page">' +
     '<div class="results-head">' +
-      '<img class="logo-img results-logo" src="../../assets/icon.png" alt="VANTOR">' +
+      '<img class="logo-img results-logo" src="../../assets/icon.png" alt="V browser">' +
       '<form class="home-search results-search" id="results-form">' +
         '<span class="search-ico">&#128269;</span>' +
         '<input id="results-q" value="' + esc(q) + '" placeholder="Search the web" autocomplete="off">' +
@@ -1356,8 +1356,8 @@ function renderResults(page, tab) {
     }
     html += '<div class="search-engine-note">' +
       (data.source === 'brave-api'
-        ? 'VANTOR Search &middot; data: Brave Search API'
-        : 'VANTOR Search &middot; data: DuckDuckGo + Wikipedia') + '</div>';
+        ? 'V browser Search &middot; data: Brave Search API'
+        : 'V browser Search &middot; data: DuckDuckGo + Wikipedia') + '</div>';
     body.innerHTML = html;
     wireCommon();
   }).catch(() => {
@@ -1618,10 +1618,10 @@ function renderSettings(page, tab) {
       setRow('Search engine', 'Results provider',
         '<select id="set-engine">' + engineOptions + '</select>') +
       setRow('New tab', '', '<select id="set-newtab">' +
-        '<option value="search"' + (s.newTabPage !== 'home' ? ' selected' : '') + '>VANTOR Search</option>' +
+        '<option value="search"' + (s.newTabPage !== 'home' ? ' selected' : '') + '>V browser Search</option>' +
         '<option value="home"' + (s.newTabPage === 'home' ? ' selected' : '') + '>Homepage</option></select>') +
       setRow('Address bar search', '', '<select id="set-search-exp">' +
-        '<option value="vantor"' + (s.searchExperience === 'vantor' ? ' selected' : '') + '>VANTOR results (own UI)</option>' +
+        '<option value="vantor"' + (s.searchExperience === 'vantor' ? ' selected' : '') + '>V browser results (own UI)</option>' +
         '<option value="engine"' + (s.searchExperience !== 'vantor' ? ' selected' : '') + '>Engine page</option></select>') +
       setRow('Search suggestions', '', switchHtml('suggestions')) +
       setRow('Suggestions in private tabs', '', switchHtml('privateSuggestions')) +
@@ -1634,7 +1634,7 @@ function renderSettings(page, tab) {
         '<button class="btn ghost" id="api-key-test">Test key</button>' +
         '<button class="btn ghost hidden" id="api-key-remove">Remove</button>' +
       '</div>' +
-      '<div class="settings-note">Full results in VANTOR\'s own UI use the official ' +
+      '<div class="settings-note">Full results in V browser\'s own UI use the official ' +
         'Brave Search API with your free key. Get one: ' +
         '<button class="linklike" id="api-key-get">api-dashboard.search.brave.com</button> ' +
         '→ sign up → create a free plan → copy the API key → paste it here. ' +
@@ -1737,8 +1737,8 @@ function renderSettings(page, tab) {
       '<div class="settings-note">End-to-end encrypted. Private data never syncs.</div>' +
     '</div>' +
     '<div class="group"><h2>About</h2>' +
-      '<div class="set-row"><img class="logo-img small" src="../../assets/icon.png" alt="VANTOR">' +
-      '<div class="grow"><div class="label">VANTOR</div>' +
+      '<div class="set-row"><img class="logo-img small" src="../../assets/icon.png" alt="V browser">' +
+      '<div class="grow"><div class="label">V browser</div>' +
       '<div class="hint">Version <span id="app-ver"></span></div></div></div>' +
       setRow('Check for updates', '',
         '<button class="btn ghost" id="check-updates">Check now</button>') +
@@ -1796,7 +1796,7 @@ function renderSettings(page, tab) {
       // Broadcast to every guest frame (iframes included) via main.
       window.vantor.videoButtonSetting(s[key]);
     }
-    if (key === 'hardwareAcceleration') toast('Hardware acceleration ' + (s[key] ? 'on' : 'off') + ' — restart VANTOR to apply');
+    if (key === 'hardwareAcceleration') toast('Hardware acceleration ' + (s[key] ? 'on' : 'off') + ' — restart V browser to apply');
   }));
   page.querySelector('#reset-counter').addEventListener('click', () => {
     S.blockedTotal = 0; persist(); renderSettings(page, tab);
@@ -1857,12 +1857,12 @@ function renderSettings(page, tab) {
     const label = page.querySelector('#update-status');
     if (!label || !updBtn) return;
     if (st.status === 'checking') { label.textContent = 'Checking for updates…'; updBtn.textContent = 'Checking…'; updBtn.disabled = true; }
-    else if (st.status === 'available') { label.textContent = 'VANTOR ' + st.version + ' is available.'; updBtn.textContent = 'Download and install'; updBtn.disabled = false; }
+    else if (st.status === 'available') { label.textContent = 'V browser ' + st.version + ' is available.'; updBtn.textContent = 'Download and install'; updBtn.disabled = false; }
     else if (st.status === 'downloading') { label.textContent = 'Downloading update… ' + st.percent + '% (' + fmtSize(st.received) + (st.total ? ' / ' + fmtSize(st.total) : '') + ')'; updBtn.textContent = 'Downloading…'; updBtn.disabled = true; }
     else if (st.status === 'ready') { label.textContent = 'Update ' + st.version + ' downloaded and ready to install.'; updBtn.textContent = 'Install update'; updBtn.disabled = false; }
-    else if (st.status === 'uptodate') { label.textContent = 'VANTOR is up to date.'; updBtn.textContent = 'Check now'; updBtn.disabled = false; }
+    else if (st.status === 'uptodate') { label.textContent = 'V browser is up to date.'; updBtn.textContent = 'Check now'; updBtn.disabled = false; }
     else if (st.status === 'error') { label.textContent = st.error || 'Update check failed.'; updBtn.textContent = 'Check now'; updBtn.disabled = false; }
-    else { label.textContent = 'VANTOR also checks automatically after launch'; updBtn.textContent = 'Check now'; updBtn.disabled = false; }
+    else { label.textContent = 'V browser also checks automatically after launch'; updBtn.textContent = 'Check now'; updBtn.disabled = false; }
     updBtn.dataset.state = st.status;
   };
   window.vantor.updateStatus().then(paintUpdate).catch(() => {});
@@ -1875,7 +1875,7 @@ function renderSettings(page, tab) {
   page.querySelector('#vault-open').addEventListener('click', openVault);
   page.querySelector('#licences').addEventListener('click', () => {
     openModal('Open-source licences',
-      '<p style="color:var(--muted);line-height:1.55">VANTOR for Windows is built with Electron and ' +
+      '<p style="color:var(--muted);line-height:1.55">V browser for Windows is built with Electron and ' +
       'Chromium (BSD-style licences; full texts ship inside the app resources). The bundled ad &amp; ' +
       'tracker blocklist (' + blocklistSize + ' domains) is a curated compilation in the spirit of ' +
       'EasyList/EasyPrivacy (CC BY-SA 3.0) and Peter Lowe\u2019s ad server list. News headlines come ' +
@@ -1931,7 +1931,7 @@ async function init() {
   GUEST_PRELOAD = await window.vantor.guestPreloadPath().catch(() => '');
   applyTheme();
   if (IS_PRIVATE_WINDOW) {
-    document.title = 'VANTOR — Private';
+    document.title = 'V browser — Private';
     document.body.classList.add('private', 'private-window');
     $('new-private').classList.add('hidden');
     newTab({ private: true, url: INITIAL_URL || undefined });
@@ -1958,7 +1958,7 @@ async function init() {
   $('media-download').addEventListener('click', () => downloadVideo(activeTab()));
   $('lock').addEventListener('click', () => {
     const t = activeTab();
-    toast(t.internal ? 'Internal VANTOR page'
+    toast(t.internal ? 'Internal V browser page'
       : t.url.startsWith('https://') ? 'Connection is secure (HTTPS)' : 'Not secure (HTTP)');
   });
   const omni = $('omnibox');
@@ -2078,7 +2078,7 @@ async function init() {
   });
   window.vantor.onUpdateStatus((st) => {
     if (window.__paintUpdate) window.__paintUpdate(st);
-    if (st.status === 'available') toast('VANTOR ' + st.version + ' update available — Settings > About');
+    if (st.status === 'available') toast('V browser ' + st.version + ' update available — Settings > About');
     if (st.status === 'ready') toast('Update downloaded and ready to install');
     if (st.status === 'error' && st.error) toast(st.error);
   });
@@ -2363,7 +2363,7 @@ async function openVault() {
   if (!available) {
     openModal('Passwords',
       '<p style="color:var(--muted)">OS-backed encryption is not available on this PC, ' +
-      'so VANTOR will not store passwords. Plaintext storage is never used.</p>',
+      'so V browser will not store passwords. Plaintext storage is never used.</p>',
       () => true, 'Close');
     return;
   }

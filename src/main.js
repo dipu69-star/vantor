@@ -1,6 +1,6 @@
 'use strict';
 /*
- * VANTOR for Windows — main process.
+ * V browser for Windows — main process.
  * Chromium engine via Electron; tabs are <webview> guests in the
  * renderer, everything around them (shield blocking, downloads,
  * permissions, suggestions, news, persistence) lives here.
@@ -14,7 +14,12 @@ const crypto = require('crypto');
 const syncCrypto = require('./sync');
 const searchData = require('./search');
 
-const APP_NAME = 'VANTOR';
+const APP_NAME = 'V browser';
+// Renamed from VANTOR in 1.3.1: productName changed, so pin userData to the
+// pre-rename folder — bookmarks/history/settings/vault must carry over and
+// install-over updates must keep working. appId is unchanged too.
+try { app.setPath('userData', path.join(app.getPath('appData'), 'VANTOR')); } catch (e) { /* keep default */ }
+try { app.setAppUserModelId('io.github.dipu69_star.vantor'); } catch (e) { /* non-Windows */ }
 let win = null; // main (normal) window
 /* Window registry: every BrowserWindow (normal + private) is tracked so
  * IPC, downloads, blocked counts and dialogs go to the owning window,
@@ -111,7 +116,7 @@ function loadStore() {
   if (!Array.isArray(store.searchHistory)) store.searchHistory = [];
   if (!Array.isArray(store.extensions)) store.extensions = [];
   store.searchApi = { keyEnc: '', ...(store.searchApi || {}) };
-  // 1.3: results open in VANTOR's own UI by default (user correction).
+  // 1.3: results open in V browser's own UI by default (user correction).
   // One-time migration; afterwards the Settings choice is respected.
   if (!store.searchUiV13) {
     store.searchUiV13 = true;
@@ -167,7 +172,7 @@ function flushStoreSync() {
  * Electron can load unpacked Chrome extensions into a session. Content
  * scripts and extension pages work; some Chrome APIs (full browserAction
  * behaviour, Web Store install/update, many MV3 service-worker APIs) are
- * limited by Electron itself. VANTOR therefore shows real toolbar buttons
+ * limited by Electron itself. V browser therefore shows real toolbar buttons
  * for loaded extensions and opens their popup/options page when present,
  * and labels the limit in Settings instead of faking support. Extensions
  * are never loaded into private-window sessions. */
@@ -754,7 +759,7 @@ function wireSession(ses, isPrivate) {
         type: 'question', buttons: ['Allow', 'Block'], defaultId: 1, cancelId: 1,
         title: 'Permission request',
         message: host + ' wants to use your ' + label + '.',
-        detail: 'VANTOR will remember your choice for this site. You can change it later in Settings > Site settings.'
+        detail: 'V browser will remember your choice for this site. You can change it later in Settings > Site settings.'
       }, windowForGuest(webContents.id));
       const decision = response === 0 ? 'allow' : 'block';
       store.sitePermissions[key] = decision;
@@ -854,7 +859,7 @@ async function fetchSuggestions(engine, query) {
   const tpl = ENGINES[engine] || ENGINES.google;
   try {
     const res = await fetchWithTimeout(tpl.replace('%s', encodeURIComponent(query)), {
-      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) VANTOR/1.0', Accept: 'application/json' }
+      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) VBrowser/1.0', Accept: 'application/json' }
     }, 3500);
     if (!res.ok) return [];
     const root = JSON.parse(await res.text());
@@ -873,7 +878,7 @@ async function fetchNews() {
   if (Date.now() - newsCache.at < 15 * 60 * 1000 && newsCache.items.length) return newsCache.items;
   try {
     const res = await fetchWithTimeout('https://feeds.bbci.co.uk/news/rss.xml', {
-      headers: { 'User-Agent': 'VANTOR/1.0' }
+      headers: { 'User-Agent': 'VBrowser/1.0' }
     }, 8000);
     if (!res.ok) return newsCache.items;
     const xml = await res.text();
@@ -1008,7 +1013,7 @@ function versionNewer(a, b) { // is a newer than b? "1.2.3" style
 function downloadFile(url, dest, onProgress, redirects) {
   return new Promise((resolve, reject) => {
     const lib = url.startsWith('https:') ? https : http;
-    const req = lib.get(url, { headers: { 'User-Agent': 'VANTOR/' + app.getVersion() } }, (res) => {
+    const req = lib.get(url, { headers: { 'User-Agent': 'VBrowser/' + app.getVersion() } }, (res) => {
       if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location) {
         res.resume();
         if ((redirects || 0) >= 6) return reject(new Error('Too many redirects'));
@@ -1074,8 +1079,8 @@ async function downloadAndInstallUpdate(parent) {
     if (process.env.VANTOR_UPDATE_TEST_NO_LAUNCH === '1') return; // headless test hook
     const { response } = await showBox({
       type: 'info', title: 'Update downloaded',
-      message: 'VANTOR ' + m.pcVersion + ' is downloaded and ready.',
-      detail: 'Install now? VANTOR will close and the installer will open. ' +
+      message: 'V browser ' + m.pcVersion + ' is downloaded and ready.',
+      detail: 'Install now? V browser will close and the installer will open. ' +
         'Your tabs, bookmarks and settings are kept.',
       buttons: ['Install now', 'Later'], defaultId: 0, cancelId: 1
     }, parent);
@@ -1112,10 +1117,10 @@ async function checkForUpdates(manual, parent) {
         return true; // snoozed; Settings still shows it
       }
       const { response } = await showBox({
-        type: 'info', title: 'VANTOR update available',
-        message: 'VANTOR ' + m.pcVersion + ' is available (you have ' + app.getVersion() + ').',
+        type: 'info', title: 'V browser update available',
+        message: 'V browser ' + m.pcVersion + ' is available (you have ' + app.getVersion() + ').',
         detail: (m.pcNotes || m.notes || '') +
-          '\n\nDownload and install it inside VANTOR, or choose Later.',
+          '\n\nDownload and install it inside V browser, or choose Later.',
         buttons: ['Download and install', 'Later', 'Open download page'],
         defaultId: 0, cancelId: 1
       }, parent);
@@ -1129,11 +1134,11 @@ async function checkForUpdates(manual, parent) {
     }
     updateManifest = null;
     setUpdateState({ status: 'uptodate', version: app.getVersion(), error: '' });
-    if (manual) await showBox({ type: 'info', title: 'VANTOR', message: 'VANTOR is up to date (' + app.getVersion() + ').', buttons: ['OK'] }, parent);
+    if (manual) await showBox({ type: 'info', title: 'V browser', message: 'V browser is up to date (' + app.getVersion() + ').', buttons: ['OK'] }, parent);
     return false;
   } catch (e) {
     setUpdateState({ status: 'error', error: 'Could not check for updates.' });
-    if (manual) await showBox({ type: 'warning', title: 'VANTOR', message: 'Could not check for updates. Check your connection and try again.', buttons: ['OK'] }, parent);
+    if (manual) await showBox({ type: 'warning', title: 'V browser', message: 'Could not check for updates. Check your connection and try again.', buttons: ['OK'] }, parent);
     return false;
   }
 }
@@ -1355,7 +1360,7 @@ ipcMain.on('save-state', (e, partial) => {
 ipcMain.handle('suggestions', (e, engine, query) =>
   isPrivateSender(e.sender) ? [] : fetchSuggestions(engine, query));
 
-/* ---------------- VANTOR Search results (own UI) ----------------
+/* ---------------- V browser Search results (own UI) ----------------
  * Full results come from the official Brave Search API with the user's
  * own free key. The key is stored only through OS-backed safeStorage
  * (DPAPI on Windows); without it, it lives in memory for this run and
@@ -1408,10 +1413,10 @@ async function braveSearch(key, query, category) {
 async function fallbackSearch(query) {
   const [ddg, wikiOpen] = await Promise.all([
     fetchJson(searchData.ddgEndpoint(query), {
-      headers: { Accept: 'application/json', 'User-Agent': 'VANTOR/1.3' }
+      headers: { Accept: 'application/json', 'User-Agent': 'VBrowser/1.3' }
     }, 8000).then((r) => (r.ok ? r.json : null)).catch(() => null),
     fetchJson(searchData.wikiSearchEndpoint(query), {
-      headers: { Accept: 'application/json', 'User-Agent': 'VANTOR/1.3' }
+      headers: { Accept: 'application/json', 'User-Agent': 'VBrowser/1.3' }
     }, 8000).then((r) => (r.ok ? r.json : null)).catch(() => null)
   ]);
   let summary = null;
@@ -1419,7 +1424,7 @@ async function fallbackSearch(query) {
     ? wikiOpen[1][0] : '';
   if (topTitle) {
     summary = await fetchJson(searchData.wikiSummaryEndpoint(query, topTitle), {
-      headers: { Accept: 'application/json', 'User-Agent': 'VANTOR/1.3' }
+      headers: { Accept: 'application/json', 'User-Agent': 'VBrowser/1.3' }
     }, 8000).then((r) => (r.ok ? r.json : null)).catch(() => null);
   }
   return searchData.normalizeFallback(ddg, wikiOpen, summary);
@@ -1492,7 +1497,7 @@ ipcMain.handle('search-key-test', async (e, key) => {
   const raw = String(key || '').trim() || readSearchKey();
   if (!raw) return { ok: false, error: 'no-key' };
   try {
-    const data = await braveSearch(raw, 'VANTOR browser', 'all');
+    const data = await braveSearch(raw, 'V browser browser', 'all');
     return { ok: true, count: data.results.length };
   } catch (err) {
     return { ok: false, error: err.status === 401 || err.status === 403
@@ -1686,9 +1691,9 @@ ipcMain.handle('sync-export', async (e, openTabs) => {
   if (!code) throw new Error('Set up a sync code first.');
   const rec = recordForSender(e.sender);
   const picked = await dialog.showSaveDialog(rec ? rec.win : win, {
-    title: 'Export encrypted VANTOR sync file',
+    title: 'Export encrypted V browser sync file',
     defaultPath: 'vantor-sync.vantorsync',
-    filters: [{ name: 'VANTOR sync', extensions: ['vantorsync'] }]
+    filters: [{ name: 'V browser sync', extensions: ['vantorsync'] }]
   });
   if (picked.canceled || !picked.filePath) return { cancelled: true, status: syncStatus() };
   const envelope = syncCrypto.encryptPayload(code, buildSyncPayload(openTabs));
@@ -1703,9 +1708,9 @@ ipcMain.handle('sync-import', async (e) => {
   if (!code) throw new Error('Enter the sync code first.');
   const rec = recordForSender(e.sender);
   const picked = await dialog.showOpenDialog(rec ? rec.win : win, {
-    title: 'Import encrypted VANTOR sync file',
+    title: 'Import encrypted V browser sync file',
     properties: ['openFile'],
-    filters: [{ name: 'VANTOR sync', extensions: ['vantorsync', 'json'] }]
+    filters: [{ name: 'V browser sync', extensions: ['vantorsync', 'json'] }]
   });
   if (picked.canceled || !picked.filePaths.length) {
     return { cancelled: true, status: syncStatus(), openTabs: [] };
@@ -1728,7 +1733,7 @@ ipcMain.handle('qr-dataurl', async (e, text) => {
 ipcMain.handle('save-screenshot', async (e, dataUrl) => {
   try {
     const base64 = String(dataUrl).split(',')[1];
-    const name = 'VANTOR-screenshot-' + new Date().toISOString().replace(/[:.]/g, '-') + '.png';
+    const name = 'V-browser-screenshot-' + new Date().toISOString().replace(/[:.]/g, '-') + '.png';
     const file = path.join(app.getPath('pictures'), name);
     fs.writeFileSync(file, Buffer.from(base64, 'base64'));
     return file;
@@ -1982,7 +1987,7 @@ async function dlStart(opts) {
   }
   filename = filename.replace(/[\\/:*?"<>|]/g, '_') || 'download';
   const { name, savePath } = dlUniquePath(app.getPath('downloads'), filename);
-  const headers = { 'User-Agent': opts.userAgent || ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) VANTOR/' + app.getVersion()) };
+  const headers = { 'User-Agent': opts.userAgent || ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) VBrowser/' + app.getVersion()) };
   if (opts.cookie) headers.Cookie = opts.cookie;
   if (opts.referer) headers.Referer = opts.referer;
   const it = {

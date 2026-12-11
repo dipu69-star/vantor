@@ -1,7 +1,7 @@
-# VANTOR for Windows — Browse Beyond Limits
+# V browser for Windows — Browse Beyond Limits
 
-A premium desktop web browser for Windows, companion to VANTOR for
-Android. Real Chromium rendering (Electron), with VANTOR's own tab
+A premium desktop web browser for Windows, companion to V browser for
+Android. Real Chromium rendering (Electron), with V browser's own tab
 management, shield ad & tracker blocking, privacy controls and UI.
 
 ## Features
@@ -13,9 +13,9 @@ management, shield ad & tracker blocking, privacy controls and UI.
 - **Private tabs**: separate in-memory session, deep-violet theme, no
   history saved, data cleared when the last private tab closes.
   Private browsing does not make you anonymous online — the UI says so.
-- **VANTOR Search**: clean branded search page with live suggestions,
+- **V browser Search**: clean branded search page with live suggestions,
   All/Images/Videos/News/Maps categories and clearable recent searches.
-  **Results open in VANTOR's own UI** (result cards, knowledge card,
+  **Results open in V browser's own UI** (result cards, knowledge card,
   related searches) — never another engine's page. Full results come
   from the official Brave Search API with your own free key
   (Settings → Search → Brave Search API key; stored encrypted on this
@@ -34,7 +34,7 @@ management, shield ad & tracker blocking, privacy controls and UI.
 - **Omnibox**: live suggestions from your chosen engine
   (Google/Bing/DuckDuckGo/Brave), history/bookmark matches, clipboard
   paste-and-go, domain-vs-search detection, refine arrows
-- **Homepage**: VANTOR branding, search pill, editable shortcuts,
+- **Homepage**: V browser branding, search pill, editable shortcuts,
   frequently/recently visited from real history, date/time, background
   presets, optional BBC News top stories, Brave-style **Privacy Stats**
   (blocked total + honestly-labelled data/time-saved estimates)

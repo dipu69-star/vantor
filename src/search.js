@@ -1,6 +1,6 @@
 'use strict';
-/* VANTOR Search data layer.
- * Results are rendered in VANTOR's own UI. Data comes only from official
+/* V browser Search data layer.
+ * Results are rendered in V browser's own UI. Data comes only from official
  * APIs: Brave Search API (user's own free key) for full results, or
  * DuckDuckGo Instant Answer + Wikipedia (no key) for a limited answer.
  * No HTML scraping, no invented results. Pure normalizers live here so
