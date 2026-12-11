@@ -6,7 +6,7 @@
   "sizeBytes": 255785,
   "notes": "Tab switcher fixed: separate tab cards with previews in a clean 2-column grid, plus a full-app layout audit so no screen can collapse blank again.",
   "force": false,
-  "pcVersion": "1.3.1",
+  "pcVersion": "1.4.0",
   "pcUrl": "https://github.com/dipu69-star/vantor/releases/download/v1.0.0-pc/VANTOR-Setup.exe",
-  "pcNotes": "Renamed to V browser. The name now shows as V browser everywhere \u2014 window, homepage, search, settings, private window and installer \u2014 while your bookmarks, history, settings and updates carry over unchanged."
+  "pcNotes": "Full search results without a card: choose Tavily (free, no card) or Serper (free credits) in Settings \u2192 Search, paste the free API key, and results appear line by line in V browser's own UI. Brave Search API is still available."
 }
