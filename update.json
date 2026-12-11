@@ -1,12 +1,12 @@
 {
-  "versionCode": 16,
-  "versionName": "1.9",
-  "apkUrl": "https://github.com/dipu69-star/vantor/releases/download/v1.9-android/Vantor.apk",
-  "sha256": "d27a7542d923955cc8f9516ae01460a46c1add3487bf240186d0375e36ce31b7",
+  "versionCode": 17,
+  "versionName": "2.0",
+  "apkUrl": "https://github.com/dipu69-star/vantor/releases/download/v2.0-android/Vantor.apk",
+  "sha256": "886c85079a18a27d6fe8e4229ed460442874ac5ec54814674ac4ae32a0be5b94",
   "sizeBytes": 259881,
-  "notes": "Full search results without a card: Tavily (free, no card) and Serper (free credits, no card) join Brave as search providers in Settings. Tavily is the new default with Bengali + English sign-up steps.",
+  "notes": "Clean, spacious search results in V browser's own UI \u2014 open layout, text tabs, cleaned snippets \u2014 and full web results now work with no setup thanks to a built-in key. Your own key in Settings still overrides it.",
   "force": false,
   "pcVersion": "1.5.0",
   "pcUrl": "https://github.com/dipu69-star/vantor/releases/download/v1.0.0-pc/VANTOR-Setup.exe",
-  "pcNotes": "Search results redesigned: clean, spacious, open layout with clear title links, relaxed snippets and text category tabs — no heavy boxed cards. Built-in search key, so full results work with no setup. Light, dark and private windows."
+  "pcNotes": "Search results redesigned: clean, spacious, open layout with clear title links, relaxed snippets and text category tabs \u2014 no heavy boxed cards. Built-in search key, so full results work with no setup. Light, dark and private windows."
 }
