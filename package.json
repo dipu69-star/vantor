@@ -1,0 +1,57 @@
+{
+  "author": "Md (dipu69-star)",
+  "build": {
+    "appId": "io.github.dipu69_star.vantor",
+    "asar": true,
+    "files": [
+      "src/**/*",
+      "assets/**/*",
+      "package.json",
+      "!**/*.map"
+    ],
+    "nsis": {
+      "allowToChangeInstallationDirectory": true,
+      "artifactName": "VANTOR-Setup.${ext}",
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "oneClick": false,
+      "perMachine": false,
+      "shortcutName": "VANTOR"
+    },
+    "productName": "VANTOR",
+    "win": {
+      "artifactName": "VANTOR-Setup.${ext}",
+      "icon": "build/icon.ico",
+      "target": [
+        {
+          "arch": [
+            "x64"
+          ],
+          "target": "nsis"
+        }
+      ]
+    },
+    "compression": "maximum",
+    "electronLanguages": [
+      "en-US"
+    ],
+    "removePackageScripts": true
+  },
+  "description": "VANTOR \u2014 Browse Beyond Limits. A premium desktop web browser.",
+  "devDependencies": {
+    "electron": "^33.2.1",
+    "electron-builder": "^25.1.8"
+  },
+  "license": "MIT",
+  "main": "src/main.js",
+  "name": "vantor",
+  "scripts": {
+    "dist": "electron-builder --win nsis --x64",
+    "dist:dir": "electron-builder --dir",
+    "start": "electron ."
+  },
+  "version": "1.0.0",
+  "dependencies": {
+    "qrcode": "^1.5.4"
+  }
+}

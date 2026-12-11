@@ -1,0 +1,68 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' https: data:; style-src 'self' 'unsafe-inline'">
+<title>VANTOR</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="app">
+  <div id="tabstrip">
+    <div id="tabs"></div>
+    <button id="new-tab" class="icon-btn" title="New tab (Ctrl+T)">+</button>
+    <button id="new-private" class="icon-btn wide" title="New private tab (Ctrl+Shift+N)">Private</button>
+  </div>
+  <div id="toolbar">
+    <button id="back" class="icon-btn" title="Back (Alt+Left)">&#8592;</button>
+    <button id="forward" class="icon-btn" title="Forward (Alt+Right)">&#8594;</button>
+    <button id="reload" class="icon-btn" title="Reload (Ctrl+R)">&#8635;</button>
+    <button id="home" class="icon-btn" title="Home">&#8962;</button>
+    <div id="omnibox-wrap">
+      <span id="lock" title="Site information">&#128274;</span>
+      <input id="omnibox" type="text" spellcheck="false" autocomplete="off"
+             placeholder="Search or type a URL">
+      <button id="omni-clear" class="icon-btn small" title="Clear">&times;</button>
+      <div id="suggestions" class="hidden"></div>
+    </div>
+    <button id="shield" class="icon-btn" title="Shield — ad &amp; tracker blocking">
+      &#128737;<span id="shield-badge" class="hidden">0</span>
+    </button>
+    <button id="bookmark-star" class="icon-btn" title="Bookmark this page (Ctrl+D)">&#9734;</button>
+    <button id="menu" class="icon-btn" title="Menu">&#8942;</button>
+    <div id="progress" class="hidden"><div id="progress-bar"></div></div>
+  </div>
+
+  <div id="bookmark-bar" class="hidden"></div>
+  <div id="findbar" class="hidden">
+    <input id="find-input" type="text" placeholder="Find in page">
+    <span id="find-count"></span>
+    <button id="find-prev" class="icon-btn small" title="Previous">&#8593;</button>
+    <button id="find-next" class="icon-btn small" title="Next">&#8595;</button>
+    <button id="find-close" class="icon-btn small" title="Close">&times;</button>
+  </div>
+
+  <div id="main-row">
+    <div id="content">
+      <div id="webviews"></div>
+      <div id="page" class="hidden"></div>
+    </div>
+    <aside id="sidebar" class="hidden">
+      <div class="side-tools">
+        <button data-side="bookmarks" title="Bookmarks">&#9733;</button>
+        <button data-side="history" title="History">&#128337;</button>
+        <button data-side="downloads" title="Downloads">&#11015;</button>
+        <button data-side="notes" title="Notes">&#128221;</button>
+      </div>
+      <div id="side-body"></div>
+    </aside>
+  </div>
+
+  <div id="shield-panel" class="panel hidden"></div>
+  <div id="menu-panel" class="panel hidden"></div>
+  <div id="modal-root"></div>
+  <div id="toast" class="hidden"></div>
+</div>
+<script src="app.js"></script>
+</body>
+</html>

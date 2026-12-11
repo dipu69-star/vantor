@@ -1,0 +1,1391 @@
+'use strict';
+/* VANTOR for Windows — renderer (browser chrome + internal pages). */
+const $ = (id) => document.getElementById(id);
+const ENGINES = {
+  google: { name: 'Google', search: 'https://www.google.com/search?q=%s' },
+  bing: { name: 'Bing', search: 'https://www.bing.com/search?q=%s' },
+  duckduckgo: { name: 'DuckDuckGo', search: 'https://duckduckgo.com/?q=%s' },
+  brave: { name: 'Brave Search', search: 'https://search.brave.com/search?q=%s' }
+};
+const ACCENTS = ['#38bdf8', '#a78bfa', '#f472b6', '#fb7185', '#fbbf24', '#34d399', '#2dd4bf', '#f8fafc'];
+const BACKGROUNDS = [
+  'linear-gradient(160deg,#0a0e16,#12233d)', 'linear-gradient(160deg,#150f24,#2b1b4d)',
+  'linear-gradient(160deg,#071a1a,#0d3330)', 'linear-gradient(160deg,#1a0f14,#3d1226)',
+  'linear-gradient(160deg,#141005,#33270a)', 'linear-gradient(160deg,#0b1220,#1d3a5f)',
+  'linear-gradient(160deg,#f4f6fa,#dbe7f5)', 'linear-gradient(160deg,#fdf6ec,#f3e2c7)'
+];
+const COSMETIC_CSS = 'ins.adsbygoogle,.adsbygoogle,[id^="google_ads"],[id^="div-gpt-ad"],' +
+  '[class*="ad-container"],[class*="ad_container"],[class*="ads-container"],[class*="ad-wrapper"],' +
+  '[class*="ad_wrapper"],[class*="ad-slot"],[class*="adslot"],[class*="banner-ad"],[class*="ad-banner"],' +
+  '[id*="ad-container"],[id*="ad_container"],[id*="banner-ad"],[class*="sponsored"],[id*="sponsored"],' +
+  '[class*="taboola"],[id*="taboola"],[class*="outbrain"],[id*="outbrain"],[class*="mgid"],[id*="mgid"],' +
+  '[class*="revcontent"],iframe[src*="doubleclick"],iframe[src*="googlesyndication"],' +
+  'iframe[src*="amazon-adsystem"],iframe[src*="adnxs"],iframe[id^="google_ads"],iframe[name^="google_ads"],' +
+  '[class*="sticky-ad"],[class*="ad-sticky"],[id*="sticky-ad"],[class*="floating-ad"],[class*="popup-ad"],' +
+  '[class*="ad-popup"],[class*="interstitial-ad"],[id*="interstitial"],[aria-label="Advertisement"],' +
+  '[aria-label="advertisement"],[data-ad],[data-ad-slot],[data-google-query-id]' +
+  '{display:none!important;visibility:hidden!important;height:0!important;min-height:0!important;' +
+  'max-height:0!important;overflow:hidden!important}';
+const MOBILE_UA = 'Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Mobile Safari/537.36';
+
+let S = null;               // persisted state from main
+let tabs = [];
+let activeId = null;
+let tabSeq = 0;
+let blocklistSize = 766;
+let closedTabs = [];
+
+const settings = () => S.settings;
+const activeTab = () => tabs.find((t) => t.id === activeId);
+function persist() {
+  S.sessionTabs = tabs.filter((t) => !t.private && !t.internal).map((t) => t.url);
+  window.vantor.saveState(S);
+}
+function toast(msg) {
+  const el = $('toast'); el.textContent = msg; el.classList.remove('hidden');
+  clearTimeout(toast._t); toast._t = setTimeout(() => el.classList.add('hidden'), 2600);
+}
+function esc(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, (c) =>
+    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+function hostOf(url) { try { return new URL(url).hostname; } catch (e) { return ''; } }
+function registrable(host) {
+  const p = (host || '').split('.');
+  return p.length <= 2 ? host : p.slice(-2).join('.');
+}
+function faviconUrl(url) {
+  const h = hostOf(url);
+  return h ? 'https://www.google.com/s2/favicons?domain=' + encodeURIComponent(h) + '&sz=32' : '';
+}
+function searchUrl(q) {
+  const e = ENGINES[settings().engine] || ENGINES.google;
+  return e.search.replace('%s', encodeURIComponent(q));
+}
+function isDomainLike(text) {
+  const t = text.trim();
+  if (!t || /\s/.test(t)) return false;
+  if (/^https?:\/\//i.test(t)) return true;
+  if (/^(localhost|\d{1,3}(\.\d{1,3}){3})(:\d+)?(\/.*)?$/i.test(t)) return true;
+  return /^[a-z0-9-]+(\.[a-z0-9-]+)+(:\d+)?([/?#].*)?$/i.test(t) && /\.[a-z]{2,}$/i.test(t.split(/[/?#]/)[0]);
+}
+function resolveInput(text) {
+  const t = text.trim();
+  if (!t) return null;
+  if (/^vantor:\/\//i.test(t)) return t.toLowerCase();
+  if (/^https?:\/\//i.test(t)) return t;
+  if (isDomainLike(t)) return 'https://' + t;
+  return searchUrl(t);
+}
+function siteSetting(host, key) {
+  const s = S.siteSettings[registrable(host)] || S.siteSettings[host];
+  return s ? s[key] : undefined;
+}
+function setSiteSetting(host, key, value) {
+  const k = registrable(host);
+  S.siteSettings[k] = { ...(S.siteSettings[k] || {}), [key]: value };
+  persist();
+}
+
+/* ---------------- tabs ---------------- */
+function newTab(opts = {}) {
+  const tab = {
+    id: ++tabSeq, title: opts.private ? 'Private tab' : 'New tab',
+    url: opts.url || 'vantor://home', favicon: '', private: !!opts.private,
+    internal: null, webview: null, blocked: 0, zoom: settings().textSize / 100,
+    desktopUA: !!settings().desktopDefault, loading: false, canBack: false, canForward: false,
+    pinned: !!opts.pinned, muted: false, splitWith: null
+  };
+  tabs.push(tab);
+  if (opts.activate !== false) activeId = tab.id;
+  navigate(tab, tab.url, true);
+  renderTabs(); syncChrome();
+  return tab;
+}
+function closeTab(id) {
+  const i = tabs.findIndex((t) => t.id === id);
+  if (i < 0) return;
+  const [tab] = tabs.splice(i, 1);
+  if (!tab.private && !tab.internal) {
+    closedTabs.unshift({ url: tab.url, title: tab.title, time: Date.now() });
+    closedTabs = closedTabs.slice(0, 15);
+  }
+  for (const t of tabs) if (t.splitWith === tab.id) t.splitWith = null;
+  if (tab.webview) tab.webview.remove();
+  if (tab.private && !tabs.some((t) => t.private)) window.vantor.clearPrivate();
+  if (!tabs.length) { newTab(); return; }
+  if (activeId === id) activeId = tabs[Math.min(i, tabs.length - 1)].id;
+  renderTabs(); syncChrome(); persist();
+}
+function activateTab(id) { activeId = id; renderTabs(); syncChrome(); }
+
+function ensureWebview(tab) {
+  if (tab.webview) return tab.webview;
+  const wv = document.createElement('webview');
+  wv.setAttribute('allowpopups', '');
+  if (tab.private) wv.setAttribute('partition', 'vantor-private');
+  const jsOn = settings().javascript && siteSetting(hostOf(tab.url), 'javascript') !== false;
+  wv.setAttribute('webpreferences', 'javascript=' + (jsOn ? 'yes' : 'no') +
+    ',contextIsolation=yes,nodeIntegration=no');
+  wv.classList.add('hidden');
+  $('webviews').appendChild(wv);
+  tab.webview = wv;
+  wireWebview(tab, wv);
+  return wv;
+}
+function wireWebview(tab, wv) {
+  wv.addEventListener('dom-ready', () => {
+    tab.webContentsId = wv.getWebContentsId();
+    try { wv.setZoomFactor(tab.zoom); } catch (e) { /* ignore */ }
+    if (tab.desktopUA) { try { wv.setUserAgent(MOBILE_UA); } catch (e) { /* ignore */ } }
+    injectCosmetic(tab);
+  });
+  wv.addEventListener('did-start-loading', () => { tab.loading = true; tab.blocked = 0; syncChrome(); });
+  wv.addEventListener('did-stop-loading', () => { tab.loading = false; syncChrome(); });
+  wv.addEventListener('did-navigate', (e) => onNavigated(tab, e.url));
+  wv.addEventListener('did-navigate-in-page', (e) => { if (e.isMainFrame) onNavigated(tab, e.url, true); });
+  wv.addEventListener('page-title-updated', (e) => {
+    tab.title = e.title || tab.title; renderTabs();
+    if (!tab.private) recordHistory(tab.url, tab.title);
+  });
+  wv.addEventListener('page-favicon-updated', (e) => {
+    if (e.favicons && e.favicons[0]) { tab.favicon = e.favicons[0]; renderTabs(); }
+  });
+  wv.addEventListener('did-fail-load', (e) => {
+    if (e.errorCode === -3 || !e.isMainFrame) return; // aborted
+    tab.loading = false; syncChrome();
+  });
+  wv.addEventListener('found-in-page', (e) => {
+    $('find-count').textContent = e.result.matches
+      ? e.result.activeMatchOrdinal + ' / ' + e.result.matches : 'No matches';
+  });
+  wv.addEventListener('context-menu', (e) => showContextMenu(tab, e.params));
+}
+function onNavigated(tab, url, inPage) {
+  if (!url || url === 'about:blank') return;
+  tab.url = url; tab.internal = null;
+  try {
+    tab.canBack = tab.webview.canGoBack(); tab.canForward = tab.webview.canGoForward();
+  } catch (e) { /* not ready */ }
+  if (!tab.private && /^https?:/.test(url)) recordHistory(url, tab.title);
+  renderTabs(); syncChrome(); persist();
+  if (!inPage) injectCosmetic(tab);
+}
+function recordHistory(url, title) {
+  if (!url || !/^https?:/.test(url)) return;
+  const existing = S.history.find((h) => h.url === url);
+  if (existing) {
+    existing.time = Date.now(); existing.visits = (existing.visits || 1) + 1;
+    if (title && title !== 'New tab') existing.title = title;
+  } else {
+    S.history.unshift({ url, title: title || hostOf(url), time: Date.now(), visits: 1 });
+    if (S.history.length > 5000) S.history.length = 5000;
+  }
+  persist();
+}
+function injectCosmetic(tab) {
+  injectForceDark(tab);
+  if (!settings().adBlock || !settings().cosmetic || !tab.webview) return;
+  const host = hostOf(tab.url);
+  if (S.allowlist.includes(host) || S.allowlist.includes(registrable(host))) return;
+  if (siteSetting(host, 'block') === false) return;
+  const js = "(function(){try{if(document.getElementById('vantor-cosmetic'))return;" +
+    "var s=document.createElement('style');s.id='vantor-cosmetic';" +
+    's.textContent=' + JSON.stringify(COSMETIC_CSS) + ';' +
+    '(document.head||document.documentElement).appendChild(s);}catch(e){}})()';
+  tab.webview.executeJavaScript(js).catch(() => {});
+}
+function navigate(tab, input, replace) {
+  const url = resolveInput(input) || 'vantor://home';
+  if (url.startsWith('vantor://')) {
+    tab.internal = url.replace('vantor://', '') || 'home';
+    tab.url = url;
+    tab.title = { home: 'New tab', bookmarks: 'Bookmarks', history: 'History',
+      downloads: 'Downloads', settings: 'Settings' }[tab.internal] || 'VANTOR';
+    if (tab.id === activeId) renderPage();
+  } else {
+    tab.internal = null; tab.url = url;
+    const wv = ensureWebview(tab);
+    if (wv.getAttribute('src') !== url) wv.setAttribute('src', url);
+    else if (!replace) { try { wv.loadURL(url); } catch (e) { wv.setAttribute('src', url); } }
+  }
+  renderTabs(); syncChrome(); persist();
+}
+function renderTabs() {
+  const box = $('tabs'); box.innerHTML = '';
+  for (const tab of tabs) {
+    const el = document.createElement('div');
+    el.className = 'tab' + (tab.id === activeId ? ' active' : '') + (tab.private ? ' private' : '') +
+      (tab.pinned ? ' pinned' : '');
+    const fav = tab.favicon || faviconUrl(tab.url);
+    el.innerHTML = (fav && !tab.internal ? '<img src="' + esc(fav) + '" alt="">' : '<span>&#9673;</span>') +
+      '<span class="t-title">' + esc(tab.title) + '</span>' +
+      (tab.muted ? '<span class="t-mute" title="Muted">&#128263;</span>' : '') +
+      '<button class="t-close" title="Close tab">&times;</button>';
+    el.addEventListener('click', () => activateTab(tab.id));
+    el.addEventListener('auxclick', (e) => { if (e.button === 1) closeTab(tab.id); });
+    el.querySelector('.t-close').addEventListener('click', (e) => { e.stopPropagation(); closeTab(tab.id); });
+    el.addEventListener('contextmenu', (e) => { e.preventDefault(); showTabMenu(tab); });
+    box.appendChild(el);
+  }
+}
+function syncChrome() {
+  const tab = activeTab(); if (!tab) return;
+  document.body.classList.toggle('private', !!tab.private);
+  const splitTab = tab.splitWith ? tabs.find((t) => t.id === tab.splitWith) : null;
+  $('webviews').classList.toggle('split', !!splitTab);
+  for (const t of tabs) {
+    if (t.webview) {
+      const show = !tab.internal && (t.id === activeId || (splitTab && t.id === splitTab.id));
+      t.webview.classList.toggle('hidden', !show);
+    }
+  }
+  renderBookmarkBar();
+  $('sidebar').classList.toggle('hidden', !settings().sidebar);
+  $('page').classList.toggle('hidden', !tab.internal);
+  if (tab.internal) renderPage();
+  if (document.activeElement !== $('omnibox')) {
+    $('omnibox').value = tab.internal ? '' : tab.url;
+  }
+  $('lock').innerHTML = tab.internal ? '&#9673;' : (tab.url.startsWith('https://') ? '&#128274;' : '&#9888;');
+  $('back').disabled = !tab.canBack;
+  $('forward').disabled = !tab.canForward;
+  $('reload').innerHTML = tab.loading ? '&times;' : '&#8635;';
+  $('progress').classList.toggle('hidden', !tab.loading);
+  $('progress-bar').style.width = tab.loading ? '72%' : '0';
+  const badge = $('shield-badge');
+  badge.textContent = tab.blocked > 99 ? '99+' : String(tab.blocked);
+  badge.classList.toggle('hidden', !tab.blocked);
+  const starred = S.bookmarks.some((b) => b.url === tab.url);
+  $('bookmark-star').innerHTML = starred ? '&#9733;' : '&#9734;';
+  $('bookmark-star').style.color = starred ? 'var(--accent)' : '';
+}
+
+/* ---------------- omnibox + suggestions ---------------- */
+let sugItems = []; let sugSel = -1; let sugToken = 0;
+function hideSuggestions() { $('suggestions').classList.add('hidden'); sugItems = []; sugSel = -1; }
+function showSuggestions(items) {
+  const box = $('suggestions');
+  sugItems = items; sugSel = -1;
+  if (!items.length) { hideSuggestions(); return; }
+  box.innerHTML = '';
+  items.forEach((item, i) => {
+    const el = document.createElement('div');
+    el.className = 'sug';
+    el.innerHTML = '<span class="s-ico">' + item.icon + '</span>' +
+      '<span class="s-main">' + esc(item.label) + '</span>' +
+      (item.sub ? '<span class="s-sub">' + esc(item.sub) + '</span>' : '') +
+      (item.refine ? '<button class="refine" title="Refine">&#8598;</button>' : '');
+    el.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+      if (e.target.classList.contains('refine')) {
+        $('omnibox').value = item.label; $('omnibox').focus(); updateSuggestions();
+      } else submitOmnibox(item.action);
+    });
+    el.addEventListener('mouseenter', () => selectSuggestion(i));
+    box.appendChild(el);
+  });
+  box.classList.remove('hidden');
+}
+function selectSuggestion(i) {
+  sugSel = i;
+  [...$('suggestions').children].forEach((el, j) => el.classList.toggle('sel', j === i));
+}
+function submitOmnibox(action) {
+  hideSuggestions();
+  const tab = activeTab(); if (!tab) return;
+  navigate(tab, action);
+  $('omnibox').blur();
+}
+async function updateSuggestions() {
+  const q = $('omnibox').value.trim();
+  const tab = activeTab();
+  const token = ++sugToken;
+  const items = [];
+  if (!q) {
+    const clip = (await window.vantor.clipboardText() || '').trim();
+    if (token !== sugToken) return;
+    if (clip && clip.length < 300) {
+      items.push(isDomainLike(clip)
+        ? { icon: '&#128203;', label: 'Paste and go', sub: clip, action: clip }
+        : { icon: '&#128203;', label: 'Search clipboard text', sub: clip, action: clip });
+    }
+    if (!tab.private) {
+      for (const h of S.history.slice(0, 5)) {
+        items.push({ icon: '&#128337;', label: h.title || h.url, sub: h.url, action: h.url });
+      }
+    }
+    showSuggestions(items);
+    return;
+  }
+  if (isDomainLike(q)) items.push({ icon: '&#8599;', label: 'Go to ' + q, action: q });
+  items.push({ icon: '&#128269;', label: 'Search ' + (ENGINES[settings().engine] || ENGINES.google).name,
+    sub: q, action: q });
+  if (!tab.private) {
+    const ql = q.toLowerCase();
+    for (const b of S.bookmarks.filter((b) => (b.title + b.url).toLowerCase().includes(ql)).slice(0, 3)) {
+      items.push({ icon: '&#9733;', label: b.title, sub: b.url, action: b.url });
+    }
+    for (const h of S.history.filter((h) => (h.title + h.url).toLowerCase().includes(ql)).slice(0, 3)) {
+      items.push({ icon: '&#128337;', label: h.title || h.url, sub: h.url, action: h.url });
+    }
+  }
+  showSuggestions(items);
+  const wantEngine = settings().suggestions && (!tab.private || settings().privateSuggestions);
+  if (!wantEngine) return;
+  clearTimeout(updateSuggestions._t);
+  updateSuggestions._t = setTimeout(async () => {
+    const list = await window.vantor.suggestions(settings().engine, q);
+    if (token !== sugToken || $('omnibox').value.trim() !== q) return;
+    const merged = items.concat(list.filter((s) => s.toLowerCase() !== q.toLowerCase())
+      .map((s) => ({ icon: '&#128269;', label: s, action: s, refine: true })));
+    showSuggestions(merged.slice(0, 10));
+  }, 140);
+}
+
+/* ---------------- panels & menus ---------------- */
+function togglePanel(id, build) {
+  const panel = $(id);
+  const wasHidden = panel.classList.contains('hidden');
+  $('shield-panel').classList.add('hidden');
+  $('menu-panel').classList.add('hidden');
+  if (wasHidden) { build(panel); panel.classList.remove('hidden'); }
+}
+document.addEventListener('mousedown', (e) => {
+  if (!e.target.closest('.panel') && !e.target.closest('#shield') && !e.target.closest('#menu')) {
+    $('shield-panel').classList.add('hidden'); $('menu-panel').classList.add('hidden');
+  }
+  if (!e.target.closest('#omnibox-wrap')) hideSuggestions();
+});
+function toggleRow(label, hint, on, fn) {
+  const row = document.createElement('div');
+  row.className = 'toggle-row';
+  row.innerHTML = '<div class="grow">' + esc(label) +
+    (hint ? '<span class="hint">' + esc(hint) + '</span>' : '') + '</div>' +
+    '<button class="switch' + (on ? ' on' : '') + '" role="switch" aria-checked="' + !!on + '"></button>';
+  row.querySelector('.switch').addEventListener('click', (e) => {
+    const now = !e.currentTarget.classList.contains('on');
+    e.currentTarget.classList.toggle('on', now);
+    fn(now);
+  });
+  return row;
+}
+function buildShield(panel) {
+  const tab = activeTab();
+  const host = hostOf(tab.url);
+  panel.innerHTML = '<h3>&#128737; Shield</h3><div class="sub">' +
+    esc(tab.internal ? 'Internal page' : host) + '</div>';
+  const stats = document.createElement('div');
+  stats.className = 'stat-grid';
+  stats.innerHTML = '<div class="stat"><b>' + tab.blocked + '</b><span>blocked here</span></div>' +
+    '<div class="stat"><b>' + S.blockedTotal + '</b><span>blocked in total</span></div>' +
+    '<div class="stat"><b>' + blocklistSize + '</b><span>blocklist domains</span></div>';
+  panel.appendChild(stats);
+  if (tab.internal || !host) {
+    panel.insertAdjacentHTML('beforeend',
+      '<div class="sub">Open a website to use per-site shield controls.</div>');
+    return;
+  }
+  const allowlisted = S.allowlist.includes(host) || S.allowlist.includes(registrable(host));
+  panel.appendChild(toggleRow('Block ads & trackers on this site', 'Allowlist always wins',
+    settings().adBlock && !allowlisted && siteSetting(host, 'block') !== false, (on) => {
+      setSiteSetting(host, 'block', on);
+      if (on) S.allowlist = S.allowlist.filter((d) => d !== host && d !== registrable(host));
+      persist(); reloadTab(tab);
+    }));
+  panel.appendChild(toggleRow('Strict blocking', 'Also block unknown third-party trackers',
+    settings().strictBlock, (on) => { settings().strictBlock = on; persist(); reloadTab(tab); }));
+  panel.appendChild(toggleRow('Cosmetic filtering', 'Hide ad containers in the page',
+    settings().cosmetic, (on) => { settings().cosmetic = on; persist(); reloadTab(tab); }));
+  panel.appendChild(toggleRow('HTTPS upgrade', 'Upgrade http:// to https:// on this site',
+    settings().httpsFirst && siteSetting(host, 'https') !== false, (on) => {
+      setSiteSetting(host, 'https', on); reloadTab(tab);
+    }));
+  panel.appendChild(toggleRow('JavaScript on this site', '', 
+    settings().javascript && siteSetting(host, 'javascript') !== false, (on) => {
+      setSiteSetting(host, 'javascript', on); recreateWebview(tab);
+    }));
+  panel.appendChild(toggleRow('Force dark mode on this site', 'Darken bright pages',
+    settings().forceDarkPages || siteSetting(host, 'forceDark') === true, (on) => {
+      setSiteSetting(host, 'forceDark', on); reloadTab(tab);
+    }));
+  panel.appendChild(toggleRow('Cookies on this site', '',
+    settings().cookies && siteSetting(host, 'cookies') !== false, (on) => {
+      setSiteSetting(host, 'cookies', on); reloadTab(tab);
+    }));
+}
+function reloadTab(tab) { if (tab.webview && !tab.internal) { try { tab.webview.reload(); } catch (e) { /* ignore */ } } }
+function recreateWebview(tab) {
+  const url = tab.url;
+  if (tab.webview) { tab.webview.remove(); tab.webview = null; }
+  tab.internal = null;
+  const wv = ensureWebview(tab);
+  wv.setAttribute('src', url);
+  syncChrome();
+}
+function menuRow(panel, icon, label, key, fn) {
+  const b = document.createElement('button');
+  b.className = 'menu-row';
+  b.innerHTML = '<span>' + icon + '</span><span>' + esc(label) + '</span>' +
+    (key ? '<span class="k">' + esc(key) + '</span>' : '');
+  b.addEventListener('click', () => { $('menu-panel').classList.add('hidden'); fn(); });
+  panel.appendChild(b);
+}
+function buildMenu(panel) {
+  const tab = activeTab();
+  panel.innerHTML = '';
+  menuRow(panel, '&#43;', 'New tab', 'Ctrl+T', () => newTab());
+  menuRow(panel, '&#128374;', 'New private tab', 'Ctrl+Shift+N', () => newTab({ private: true }));
+  menuRow(panel, '&#9734;', 'Bookmarks', 'Ctrl+Shift+O', () => navigate(tab, 'vantor://bookmarks'));
+  menuRow(panel, '&#128337;', 'History', 'Ctrl+H', () => navigate(tab, 'vantor://history'));
+  menuRow(panel, '&#11015;', 'Downloads', 'Ctrl+J', () => navigate(tab, 'vantor://downloads'));
+  menuRow(panel, '&#128269;', 'Find in page', 'Ctrl+F', () => openFind());
+  menuRow(panel, '&#128241;', tab.desktopUA ? 'Mobile site' : 'Desktop site', '', () => {
+    tab.desktopUA = !tab.desktopUA;
+    if (tab.webview) {
+      try {
+        tab.webview.setUserAgent(tab.desktopUA ? MOBILE_UA : '');
+        tab.webview.reload();
+      } catch (e) { /* ignore */ }
+    }
+    toast(tab.desktopUA ? 'Mobile site' : 'Desktop site');
+  });
+  menuRow(panel, '&#128247;', 'Zoom in', 'Ctrl++', () => setZoom(tab, tab.zoom + 0.1));
+  menuRow(panel, '&#128247;', 'Zoom out', 'Ctrl+-', () => setZoom(tab, tab.zoom - 0.1));
+  menuRow(panel, '&#9974;', 'Full screen', 'F11', () => {
+    if (document.fullscreenElement) document.exitFullscreen();
+    else document.documentElement.requestFullscreen().catch(() => {});
+  });
+  menuRow(panel, '&#128214;', 'Reader mode', '', () => readerMode(tab));
+  menuRow(panel, '&#128247;', 'Screenshot', '', () => screenshot(tab));
+  menuRow(panel, '&#9638;', 'QR code for this page', '', () => qrCode(tab));
+  menuRow(panel, '&#128250;', 'Picture-in-picture', '', () => pictureInPicture(tab));
+  menuRow(panel, '&#127760;', 'Translate page', '', () => translatePage(tab));
+  menuRow(panel, '&#9707;', tab.splitWith ? 'Close split view' : 'Split view', '', () => toggleSplit(tab));
+  menuRow(panel, '&#128269;', 'Search tabs', 'Ctrl+Shift+A', () => tabSearch());
+  menuRow(panel, '&#8634;', 'Reopen closed tab', 'Ctrl+Shift+T', () => reopenClosed());
+  menuRow(panel, '&#9733;', (settings().bookmarkBar ? 'Hide' : 'Show') + ' bookmarks bar', 'Ctrl+Shift+B',
+    () => { settings().bookmarkBar = !settings().bookmarkBar; persist(); syncChrome(); });
+  menuRow(panel, '&#9776;', (settings().sidebar ? 'Hide' : 'Show') + ' sidebar', '',
+    () => { settings().sidebar = !settings().sidebar; persist(); syncChrome(); renderSidebar('notes'); });
+  menuRow(panel, '&#9881;', 'Settings', '', () => navigate(tab, 'vantor://settings'));
+}
+function setZoom(tab, z) {
+  tab.zoom = Math.min(3, Math.max(0.3, Math.round(z * 100) / 100));
+  if (tab.webview) { try { tab.webview.setZoomFactor(tab.zoom); } catch (e) { /* ignore */ } }
+  toast('Zoom ' + Math.round(tab.zoom * 100) + '%');
+}
+function showContextMenu(tab, params) {
+  const panel = $('menu-panel');
+  panel.innerHTML = '';
+  if (params.linkURL) {
+    menuRow(panel, '&#8599;', 'Open link in new tab', '', () => newTab({ url: params.linkURL, private: tab.private }));
+    menuRow(panel, '&#128374;', 'Open link in private tab', '', () => newTab({ url: params.linkURL, private: true }));
+    menuRow(panel, '&#128203;', 'Copy link address', '', () => {
+      navigator.clipboard.writeText(params.linkURL).catch(() => {}); toast('Link copied');
+    });
+  }
+  if (params.selectionText) {
+    menuRow(panel, '&#128203;', 'Copy', '', () => {
+      navigator.clipboard.writeText(params.selectionText).catch(() => {});
+    });
+    menuRow(panel, '&#128269;', 'Search for "' + params.selectionText.slice(0, 30) + '"', '',
+      () => newTab({ url: searchUrl(params.selectionText), private: tab.private }));
+  }
+  menuRow(panel, '&#8592;', 'Back', '', () => { if (tab.webview) tab.webview.goBack(); });
+  menuRow(panel, '&#8635;', 'Reload', '', () => reloadTab(tab));
+  panel.classList.remove('hidden');
+}
+function openModal(title, bodyHtml, onOk, okLabel) {
+  const root = $('modal-root');
+  root.innerHTML = '<div class="overlay"><div class="modal"><h3>' + esc(title) + '</h3>' +
+    bodyHtml + '<div class="actions"><button class="btn ghost" id="m-cancel">Cancel</button>' +
+    '<button class="btn" id="m-ok">' + esc(okLabel || 'Save') + '</button></div></div></div>';
+  const close = () => { root.innerHTML = ''; };
+  root.querySelector('#m-cancel').addEventListener('click', close);
+  root.querySelector('.overlay').addEventListener('mousedown', (e) => {
+    if (e.target.classList.contains('overlay')) close();
+  });
+  root.querySelector('#m-ok').addEventListener('click', () => { if (onOk(root) !== false) close(); });
+  const first = root.querySelector('input,select');
+  if (first) { first.focus(); if (first.select) first.select(); }
+  return root;
+}
+function confirmModal(title, text, okLabel, fn) {
+  openModal(title, '<p style="color:var(--muted)">' + esc(text) + '</p>', () => fn(), okLabel);
+}
+
+/* ---------------- internal pages ---------------- */
+function renderPage() {
+  const tab = activeTab();
+  if (!tab || !tab.internal) return;
+  const page = $('page');
+  page.style.background = '';
+  if (tab.internal === 'home') renderHome(page, tab);
+  else if (tab.internal === 'bookmarks') renderBookmarks(page, tab);
+  else if (tab.internal === 'history') renderHistory(page, tab);
+  else if (tab.internal === 'downloads') renderDownloads(page, tab);
+  else if (tab.internal === 'settings') renderSettings(page, tab);
+  else if (tab.internal === 'reader') renderReader(page, tab);
+}
+function rowHtml(item, meta) {
+  return '<div class="list-row" data-url="' + esc(item.url) + '">' +
+    '<img src="' + esc(faviconUrl(item.url)) + '" alt="">' +
+    '<div class="grow"><div class="title">' + esc(item.title || item.url) + '</div>' +
+    '<div class="url">' + esc(item.url) + '</div></div>' +
+    (meta ? '<span class="meta">' + esc(meta) + '</span>' : '') + '</div>';
+}
+function wireRows(page, tab) {
+  page.querySelectorAll('.list-row[data-url]').forEach((el) => {
+    el.addEventListener('click', () => navigate(tab, el.dataset.url));
+  });
+}
+function renderHome(page, tab) {
+  page.style.background = BACKGROUNDS[settings().homeBackground] || BACKGROUNDS[0];
+  const now = new Date();
+  const frequent = [...S.history].sort((a, b) => (b.visits || 1) - (a.visits || 1)).slice(0, 6);
+  const recent = S.history.slice(0, 6);
+  page.innerHTML = '<div class="page-inner home">' +
+    '<svg class="logo-mark" viewBox="0 0 108 108"><polygon points="28,30 46,30 54,58 62,30 80,30 61,82 47,82" fill="var(--accent)"/><circle cx="54" cy="16" r="4.5" fill="#fff"/></svg>' +
+    '<div class="wordmark">VANTOR</div><div class="tagline">Browse Beyond Limits</div>' +
+    '<div class="datetime" id="home-clock">' + esc(now.toLocaleDateString(undefined,
+      { weekday: 'long', day: 'numeric', month: 'long' })) + ' &middot; ' +
+      esc(now.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })) + '</div>' +
+    (tab.private ? '<div class="sub" style="color:var(--muted)">Private tab — history and cookies are not saved. Private browsing does not make you anonymous online.</div>' : '') +
+    (settings().homeStats ? privacyStatsHtml() : '') +
+    '<form class="home-search" id="home-search"><input id="home-q" placeholder="Search ' +
+      esc((ENGINES[settings().engine] || ENGINES.google).name) + ' or type a URL" autocomplete="off">' +
+      '<button type="submit">Search</button></form>' +
+    (settings().homeShortcuts ? '<div class="shortcuts" id="shortcuts"></div>' : '') +
+    (settings().homeFrequent && frequent.length && !tab.private
+      ? '<div class="section"><h2>Frequently visited</h2>' +
+        frequent.map((h) => rowHtml(h, (h.visits || 1) + ' visits')).join('') + '</div>' : '') +
+    (settings().homeRecent && recent.length && !tab.private
+      ? '<div class="section"><h2>Recently visited</h2>' +
+        recent.map((h) => rowHtml(h, new Date(h.time).toLocaleTimeString(undefined,
+          { hour: 'numeric', minute: '2-digit' }))).join('') + '</div>' : '') +
+    (settings().homeNews ? '<div class="section"><h2>Top stories</h2><div id="news">' +
+      '<div class="empty">Loading news…</div></div></div>' : '') +
+    '</div>';
+  page.querySelector('#home-search').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const q = page.querySelector('#home-q').value.trim();
+    if (q) navigate(tab, q);
+  });
+  const sc = page.querySelector('#shortcuts');
+  if (sc) {
+    S.quickLinks.forEach((link, i) => {
+      const el = document.createElement('div');
+      el.className = 'shortcut';
+      el.innerHTML = '<div class="tile"><img src="' + esc(faviconUrl(link.url)) +
+        '" alt="" data-letter="' + esc((link.title || '?')[0].toUpperCase()) + '"></div>' +
+        '<div class="lbl">' + esc(link.title) + '</div><div class="edit">edit</div>';
+      el.querySelector('.tile').addEventListener('click', () => navigate(tab, link.url));
+      el.querySelector('.lbl').addEventListener('click', () => navigate(tab, link.url));
+      el.querySelector('.edit').addEventListener('click', () => editQuickLink(i));
+      sc.appendChild(el);
+    });
+    const add = document.createElement('div');
+    add.className = 'shortcut';
+    add.innerHTML = '<div class="tile">+</div><div class="lbl">Add shortcut</div>';
+    add.addEventListener('click', () => editQuickLink(-1));
+    sc.appendChild(add);
+  }
+  wireRows(page, tab);
+  if (settings().homeNews) {
+    window.vantor.news().then((items) => {
+      const box = page.querySelector('#news');
+      if (!box) return;
+      box.innerHTML = items.length
+        ? items.map((n) => '<div class="list-row news-item" data-url="' + esc(n.link) +
+            '"><div class="grow"><div class="title">' + esc(n.title) +
+            '</div><div class="url">BBC News</div></div></div>').join('')
+        : '<div class="empty">News unavailable right now (offline?).</div>';
+      wireRows(page, tab);
+    });
+  }
+  clearInterval(renderHome._clock);
+  renderHome._clock = setInterval(() => {
+    const el = page.querySelector('#home-clock');
+    if (!el) { clearInterval(renderHome._clock); return; }
+    const d = new Date();
+    el.innerHTML = esc(d.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })) +
+      ' &middot; ' + esc(d.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }));
+  }, 30000);
+}
+function editQuickLink(index) {
+  const link = index >= 0 ? S.quickLinks[index] : { title: '', url: '' };
+  openModal(index >= 0 ? 'Edit shortcut' : 'Add shortcut',
+    '<label>Title</label><input id="ql-title" value="' + esc(link.title) + '">' +
+    '<label>URL</label><input id="ql-url" value="' + esc(link.url) + '" placeholder="example.com">' +
+    (index >= 0 ? '<div style="margin-top:16px"><button class="btn danger" id="ql-del">Remove shortcut</button></div>' : ''),
+    (root) => {
+      const title = root.querySelector('#ql-title').value.trim();
+      const url = resolveInput(root.querySelector('#ql-url').value);
+      if (!title || !url || url.startsWith('vantor://')) { toast('Enter a title and a valid URL'); return false; }
+      if (index >= 0) S.quickLinks[index] = { title, url };
+      else S.quickLinks.push({ title, url });
+      persist(); renderPage();
+    });
+  const del = document.querySelector('#ql-del');
+  if (del) del.addEventListener('click', () => {
+    S.quickLinks.splice(index, 1); persist();
+    $('modal-root').innerHTML = ''; renderPage();
+  });
+}
+function pageHead(title, extra) {
+  return '<div class="page-inner"><div class="page-head"><h1>' + esc(title) + '</h1>' + (extra || '') + '</div>';
+}
+function renderBookmarks(page, tab) {
+  const folder = renderBookmarks._folder || 'All';
+  const q = (renderBookmarks._q || '').toLowerCase();
+  const list = S.bookmarks.filter((b) =>
+    (folder === 'All' || (b.folder || '') === folder) &&
+    (!q || (b.title + b.url).toLowerCase().includes(q)));
+  page.innerHTML = pageHead('Bookmarks',
+    '<button class="btn ghost" id="bm-folder">New folder</button>') +
+    '<div class="search-box"><span>&#128269;</span><input id="bm-q" placeholder="Search bookmarks" value="' +
+    esc(renderBookmarks._q || '') + '"></div>' +
+    '<div class="chips">' + ['All', ...S.folders].map((f) =>
+      '<button class="chip' + (f === folder ? ' sel' : '') + '" data-folder="' + esc(f) + '">' +
+      esc(f) + '</button>').join('') + '</div>' +
+    (list.length ? list.map((b) => {
+      const i = S.bookmarks.indexOf(b);
+      return '<div class="list-row" data-url="' + esc(b.url) + '">' +
+        '<img src="' + esc(faviconUrl(b.url)) + '" alt="">' +
+        '<div class="grow"><div class="title">' + esc(b.title) + '</div><div class="url">' + esc(b.url) +
+        (b.folder ? ' &middot; ' + esc(b.folder) : '') + '</div></div>' +
+        '<button class="btn ghost" data-edit="' + i + '">Edit</button></div>';
+    }).join('') : '<div class="empty">No bookmarks here yet. Press Ctrl+D on a page to add one.</div>') +
+    '</div>';
+  page.querySelector('#bm-q').addEventListener('input', (e) => {
+    renderBookmarks._q = e.target.value; renderBookmarks(page, tab);
+    const input = page.querySelector('#bm-q'); input.focus();
+    input.setSelectionRange(input.value.length, input.value.length);
+  });
+  page.querySelectorAll('[data-folder]').forEach((el) => el.addEventListener('click', () => {
+    renderBookmarks._folder = el.dataset.folder; renderBookmarks(page, tab);
+  }));
+  page.querySelector('#bm-folder').addEventListener('click', () => {
+    openModal('New folder', '<label>Folder name</label><input id="f-name">', (root) => {
+      const name = root.querySelector('#f-name').value.trim();
+      if (!name) return false;
+      if (!S.folders.includes(name)) S.folders.push(name);
+      persist(); renderBookmarks(page, tab);
+    }, 'Create');
+  });
+  page.querySelectorAll('[data-edit]').forEach((el) => el.addEventListener('click', (e) => {
+    e.stopPropagation(); editBookmark(Number(el.dataset.edit));
+  }));
+  wireRows(page, tab);
+}
+function editBookmark(index) {
+  const b = S.bookmarks[index];
+  openModal('Edit bookmark',
+    '<label>Title</label><input id="bm-title" value="' + esc(b.title) + '">' +
+    '<label>URL</label><input id="bm-url" value="' + esc(b.url) + '">' +
+    '<label>Folder</label><select id="bm-folder-sel"><option value="">No folder</option>' +
+    S.folders.map((f) => '<option' + (b.folder === f ? ' selected' : '') + '>' + esc(f) + '</option>').join('') +
+    '</select><div style="margin-top:16px"><button class="btn danger" id="bm-del">Delete bookmark</button></div>',
+    (root) => {
+      b.title = root.querySelector('#bm-title').value.trim() || b.title;
+      b.url = resolveInput(root.querySelector('#bm-url').value) || b.url;
+      b.folder = root.querySelector('#bm-folder-sel').value;
+      persist(); renderPage(); syncChrome();
+    });
+  document.querySelector('#bm-del').addEventListener('click', () => {
+    S.bookmarks.splice(index, 1); persist();
+    $('modal-root').innerHTML = ''; renderPage(); syncChrome();
+  });
+}
+function renderHistory(page, tab) {
+  const q = (renderHistory._q || '').toLowerCase();
+  const list = S.history.filter((h) => !q || (h.title + h.url).toLowerCase().includes(q));
+  let html = pageHead('History', '<button class="btn danger" id="hist-clear">Clear all</button>') +
+    '<div class="search-box"><span>&#128269;</span><input id="hist-q" placeholder="Search history" value="' +
+    esc(renderHistory._q || '') + '"></div>';
+  if (!list.length) html += '<div class="empty">No history yet.</div>';
+  let lastDay = '';
+  for (const h of list.slice(0, 300)) {
+    const day = new Date(h.time).toLocaleDateString(undefined,
+      { weekday: 'long', day: 'numeric', month: 'long' });
+    if (day !== lastDay) { html += '<div class="day-head">' + esc(day) + '</div>'; lastDay = day; }
+    const i = S.history.indexOf(h);
+    html += '<div class="list-row" data-url="' + esc(h.url) + '">' +
+      '<img src="' + esc(faviconUrl(h.url)) + '" alt="">' +
+      '<div class="grow"><div class="title">' + esc(h.title || h.url) + '</div><div class="url">' +
+      esc(h.url) + '</div></div><span class="meta">' +
+      esc(new Date(h.time).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })) +
+      '</span><button class="icon-btn small" data-del="' + i + '" title="Delete">&times;</button></div>';
+  }
+  page.innerHTML = html + '</div>';
+  page.querySelector('#hist-q').addEventListener('input', (e) => {
+    renderHistory._q = e.target.value; renderHistory(page, tab);
+    const input = page.querySelector('#hist-q'); input.focus();
+    input.setSelectionRange(input.value.length, input.value.length);
+  });
+  page.querySelector('#hist-clear').addEventListener('click', () => {
+    confirmModal('Clear history', 'Delete all browsing history?', 'Clear', () => {
+      S.history = []; persist(); renderHistory(page, tab);
+    });
+  });
+  page.querySelectorAll('[data-del]').forEach((el) => el.addEventListener('click', (e) => {
+    e.stopPropagation();
+    S.history.splice(Number(el.dataset.del), 1); persist(); renderHistory(page, tab);
+  }));
+  wireRows(page, tab);
+}
+function fmtSize(n) {
+  if (!n) return '';
+  const u = ['B', 'KB', 'MB', 'GB']; let i = 0;
+  while (n >= 1024 && i < 3) { n /= 1024; i++; }
+  return n.toFixed(i ? 1 : 0) + ' ' + u[i];
+}
+function renderDownloads(page, tab) {
+  const list = S.downloads;
+  page.innerHTML = pageHead('Downloads',
+    list.length ? '<button class="btn ghost" id="dl-clear">Clear list</button>' : '') +
+    (list.length ? list.map((d, i) => {
+      const pct = d.total ? Math.min(100, Math.round(d.received / d.total * 100)) : 0;
+      const state = d.state === 'completed' ? 'Done'
+        : d.state === 'cancelled' ? 'Cancelled'
+        : d.state === 'interrupted' ? 'Failed'
+        : 'Downloading ' + pct + '%';
+      return '<div class="list-row" style="cursor:default"><div class="grow">' +
+        '<div class="title">' + esc(d.filename) + '</div><div class="url">' + esc(state) +
+        (d.total ? ' &middot; ' + fmtSize(d.received) + ' / ' + fmtSize(d.total) : '') + '</div>' +
+        (d.state === 'progressing' ? '<div class="dl-bar"><div style="width:' + pct + '%"></div></div>' : '') +
+        '</div>' +
+        (d.state === 'progressing'
+          ? '<button class="btn ghost" data-cancel="' + esc(d.id) + '">Cancel</button>'
+          : d.state === 'completed'
+            ? '<button class="btn ghost" data-open="' + i + '">Open</button>' +
+              '<button class="btn ghost" data-folder="' + i + '">Folder</button>'
+            : '') +
+        '<button class="icon-btn small" data-remove="' + i + '" title="Remove from list">&times;</button></div>';
+    }).join('') : '<div class="empty">No downloads yet.</div>') + '</div>';
+  const clear = page.querySelector('#dl-clear');
+  if (clear) clear.addEventListener('click', () => {
+    S.downloads = S.downloads.filter((d) => d.state === 'progressing');
+    persist(); renderDownloads(page, tab);
+  });
+  page.querySelectorAll('[data-cancel]').forEach((el) => el.addEventListener('click', () =>
+    window.vantor.downloadCancel(el.dataset.cancel)));
+  page.querySelectorAll('[data-open]').forEach((el) => el.addEventListener('click', () =>
+    window.vantor.openPath(S.downloads[Number(el.dataset.open)].path)));
+  page.querySelectorAll('[data-folder]').forEach((el) => el.addEventListener('click', () =>
+    window.vantor.showInFolder(S.downloads[Number(el.dataset.folder)].path)));
+  page.querySelectorAll('[data-remove]').forEach((el) => el.addEventListener('click', () => {
+    S.downloads.splice(Number(el.dataset.remove), 1); persist(); renderDownloads(page, tab);
+  }));
+}
+
+function setRow(label, hint, controlHtml) {
+  return '<div class="set-row"><div class="grow">' + esc(label) +
+    (hint ? '<span class="hint">' + esc(hint) + '</span>' : '') + '</div>' + controlHtml + '</div>';
+}
+function switchHtml(key) {
+  return '<button class="switch' + (settings()[key] ? ' on' : '') + '" data-setting="' + key + '"></button>';
+}
+function renderSettings(page, tab) {
+  const s = settings();
+  const engineOptions = Object.entries(ENGINES).map(([id, e]) =>
+    '<option value="' + id + '"' + (s.engine === id ? ' selected' : '') + '>' + e.name + '</option>').join('');
+  page.innerHTML = pageHead('Settings') +
+    '<div class="group"><h2>Search</h2>' +
+      setRow('Search engine', 'Used by the address bar and homepage',
+        '<select id="set-engine">' + engineOptions + '</select>') +
+      setRow('Search suggestions', 'Live suggestions as you type', switchHtml('suggestions')) +
+      setRow('Suggestions in private tabs', 'Off by default (Firefox behaviour)', switchHtml('privateSuggestions')) +
+    '</div>' +
+    '<div class="group"><h2>Appearance</h2>' +
+      setRow('Theme', '', '<select id="set-theme">' +
+        ['dark', 'light', 'system'].map((t) => '<option value="' + t + '"' +
+          (s.theme === t ? ' selected' : '') + '>' +
+          { dark: 'Dark Obsidian', light: 'Soft light', system: 'System' }[t] + '</option>').join('') + '</select>') +
+      setRow('Accent colour', '', '<div class="accents">' + ACCENTS.map((c) =>
+        '<button class="accent-dot' + (s.accent === c ? ' sel' : '') + '" data-accent="' + c +
+        '" style="background:' + c + '" title="' + c + '"></button>').join('') + '</div>') +
+      setRow('Text size', 'Default page zoom for new tabs',
+        '<select id="set-textsize">' + [80, 90, 100, 110, 125, 150].map((n) =>
+          '<option value="' + n + '"' + (s.textSize === n ? ' selected' : '') + '>' + n + '%</option>').join('') + '</select>') +
+      setRow('Force zoom', 'Allow zooming pages that block it', switchHtml('forceZoom')) +
+    '</div>' +
+    '<div class="group"><h2>Homepage</h2>' +
+      setRow('Shortcuts', '', switchHtml('homeShortcuts')) +
+      setRow('Frequently visited', '', switchHtml('homeFrequent')) +
+      setRow('Recently visited', '', switchHtml('homeRecent')) +
+      setRow('Top stories (BBC News)', 'Optional news section', switchHtml('homeNews')) +
+      setRow('Privacy stats', 'Blocked count and estimated savings on the new-tab page', switchHtml('homeStats')) +
+      setRow('Background', '', '<div class="accents">' + BACKGROUNDS.map((b, i) =>
+        '<button class="accent-dot' + (s.homeBackground === i ? ' sel' : '') + '" data-bg="' + i +
+        '" style="background:' + b + '" title="Background ' + (i + 1) + '"></button>').join('') + '</div>') +
+    '</div>' +
+    '<div class="group"><h2>Browsing</h2>' +
+      setRow('Continue where you left off', 'Reopen tabs from last time', switchHtml('restoreSession')) +
+      setRow('Mobile site by default', 'New tabs request the mobile site', switchHtml('desktopDefault')) +
+      setRow('Pop-ups', 'Allow sites to open pop-up windows', switchHtml('popups')) +
+      setRow('Bookmarks bar', 'Show under the address bar', switchHtml('bookmarkBar')) +
+      setRow('Sidebar', 'Quick tools and notes', switchHtml('sidebar')) +
+      setRow('Force dark mode for web pages', 'Darken bright sites; per-site in shield', switchHtml('forceDarkPages')) +
+    '</div>' +
+    '<div class="group"><h2>Ad &amp; tracker blocking</h2>' +
+      setRow('Shield blocking', blocklistSize + ' bundled domains + custom list', switchHtml('adBlock')) +
+      setRow('Strict blocking', 'Also block unknown third-party trackers', switchHtml('strictBlock')) +
+      setRow('Cosmetic filtering', 'Hide ad containers in pages', switchHtml('cosmetic')) +
+      setRow('Blocked in total', S.blockedTotal + ' requests blocked',
+        '<button class="btn ghost" id="reset-counter">Reset</button>') +
+      setRow('Custom blocked domains', 'One domain per line',
+        '<button class="btn ghost" id="edit-custom">Edit (' + S.customBlock.length + ')</button>') +
+      setRow('Allowlisted sites', 'Sites where blocking is off',
+        '<button class="btn ghost" id="edit-allow">Edit (' + S.allowlist.length + ')</button>') +
+    '</div>' +
+    '<div class="group"><h2>Privacy &amp; security</h2>' +
+      setRow('HTTPS-first', 'Upgrade http:// to https:// where possible', switchHtml('httpsFirst')) +
+      setRow('Do Not Track', 'Send DNT and Sec-GPC headers', switchHtml('doNotTrack')) +
+      setRow('Cookies', 'Allow sites to store cookies', switchHtml('cookies')) +
+      setRow('Third-party cookies', 'Off blocks cross-site cookies', switchHtml('thirdPartyCookies')) +
+      setRow('JavaScript', 'Global default; per-site in the shield panel', switchHtml('javascript')) +
+      setRow('Site permissions', 'Camera, microphone and location decisions',
+        '<button class="btn ghost" id="site-perms">Manage (' +
+        Object.keys(S.sitePermissions).length + ')</button>') +
+      setRow('Permission default', 'When a site asks and no decision is saved',
+        '<select id="set-permdefault"><option value="ask"' +
+        (s.permissionDefault === 'ask' ? ' selected' : '') + '>Ask</option>' +
+        '<option value="block"' + (s.permissionDefault === 'block' ? ' selected' : '') +
+        '>Block</option></select>') +
+      setRow('Passwords', 'Encrypted vault (OS-backed); no autofill yet',
+        '<button class="btn ghost" id="vault-open">Open vault</button>') +
+      setRow('Clear browsing data', 'History, cookies, cache, site data',
+        '<button class="btn danger" id="clear-data">Clear…</button>') +
+    '</div>' +
+    '<div class="group"><h2>Downloads</h2>' +
+      setRow('Download folder', 'Files save to your Windows Downloads folder',
+        '<button class="btn ghost" id="open-downloads">Open list</button>') +
+    '</div>' +
+    '<div class="group"><h2>About</h2>' +
+      setRow('VANTOR', 'Browse Beyond Limits — version <span id="app-ver">1.0.0</span>', '') +
+      setRow('Open-source licences', 'Electron/Chromium (BSD), blocklist compilation notes',
+        '<button class="btn ghost" id="licences">View</button>') +
+    '</div></div>';
+  window.vantor.appVersion().then((v) => {
+    const el = page.querySelector('#app-ver'); if (el) el.textContent = v;
+  });
+  page.querySelector('#set-engine').addEventListener('change', (e) => {
+    s.engine = e.target.value; persist(); toast('Search engine: ' + ENGINES[s.engine].name);
+  });
+  page.querySelector('#set-theme').addEventListener('change', (e) => {
+    s.theme = e.target.value; persist(); applyTheme();
+  });
+  page.querySelector('#set-textsize').addEventListener('change', (e) => {
+    s.textSize = Number(e.target.value); persist();
+    for (const t of tabs) { t.zoom = s.textSize / 100; if (t.webview) { try { t.webview.setZoomFactor(t.zoom); } catch (err) { /* ignore */ } } }
+  });
+  page.querySelector('#set-permdefault').addEventListener('change', (e) => {
+    s.permissionDefault = e.target.value; persist();
+  });
+  page.querySelectorAll('[data-accent]').forEach((el) => el.addEventListener('click', () => {
+    s.accent = el.dataset.accent; persist(); applyTheme(); renderSettings(page, tab);
+  }));
+  page.querySelectorAll('[data-bg]').forEach((el) => el.addEventListener('click', () => {
+    s.homeBackground = Number(el.dataset.bg); persist(); renderSettings(page, tab);
+  }));
+  page.querySelectorAll('[data-setting]').forEach((el) => el.addEventListener('click', () => {
+    const key = el.dataset.setting;
+    s[key] = !s[key]; el.classList.toggle('on', s[key]); persist();
+    if (key === 'javascript') { for (const t of tabs) if (!t.internal && t.webview) recreateWebview(t); }
+    if (key === 'bookmarkBar' || key === 'sidebar') syncChrome();
+    if (key === 'forceDarkPages') { for (const t of tabs) reloadTab(t); }
+  }));
+  page.querySelector('#reset-counter').addEventListener('click', () => {
+    S.blockedTotal = 0; persist(); renderSettings(page, tab);
+  });
+  const editList = (title, list, apply) => {
+    openModal(title, '<label>One domain per line</label>' +
+      '<textarea id="list-edit" rows="10" style="width:100%;background:var(--surface2);border:1px solid var(--border);border-radius:11px;color:var(--text);padding:10px 12px;font:inherit">' +
+      esc(list.join('\n')) + '</textarea>', (root) => {
+        apply(root.querySelector('#list-edit').value.split(/\r?\n/)
+          .map((d) => d.trim().toLowerCase()).filter(Boolean));
+        persist(); renderSettings(page, tab);
+      });
+  };
+  page.querySelector('#edit-custom').addEventListener('click', () =>
+    editList('Custom blocked domains', S.customBlock, (v) => { S.customBlock = v; }));
+  page.querySelector('#edit-allow').addEventListener('click', () =>
+    editList('Allowlisted sites', S.allowlist, (v) => { S.allowlist = v; }));
+  page.querySelector('#site-perms').addEventListener('click', () => {
+    const entries = Object.entries(S.sitePermissions);
+    openModal('Site permissions',
+      entries.length ? entries.map(([k, v], i) =>
+        '<div class="toggle-row"><div class="grow">' + esc(k.replace('|', ' — ')) +
+        '<span class="hint">' + esc(v) + '</span></div>' +
+        '<button class="btn ghost" data-perm="' + i + '">Remove</button></div>').join('')
+        : '<p style="color:var(--muted)">No saved decisions yet. Sites will ask when they need camera, microphone or location.</p>',
+      () => true, 'Done');
+    document.querySelectorAll('[data-perm]').forEach((el) => el.addEventListener('click', () => {
+      delete S.sitePermissions[entries[Number(el.dataset.perm)][0]];
+      persist(); $('modal-root').innerHTML = ''; renderSettings(page, tab);
+    }));
+  });
+  page.querySelector('#clear-data').addEventListener('click', () => {
+    openModal('Clear browsing data',
+      '<label>Time range (history)</label><select id="cd-range">' +
+      '<option value="3600000">Last hour</option><option value="86400000">Last 24 hours</option>' +
+      '<option value="604800000">Last 7 days</option><option value="0" selected>All time</option></select>' +
+      '<div id="cd-opts"></div>', async (root) => {
+        const range = Number(root.querySelector('#cd-range').value);
+        const opts = {};
+        root.querySelectorAll('[data-cd]').forEach((el) => { opts[el.dataset.cd] = el.classList.contains('on'); });
+        if (opts.history) {
+          S.history = range ? S.history.filter((h) => Date.now() - h.time > range) : [];
+        }
+        await window.vantor.clearData({ cookies: !!opts.cookies, cache: !!opts.cache, siteData: !!opts.siteData });
+        persist(); toast('Browsing data cleared');
+      }, 'Clear');
+    const box = document.querySelector('#cd-opts');
+    for (const [key, label] of [['history', 'Browsing history'], ['cookies', 'Cookies'],
+        ['cache', 'Cached files'], ['siteData', 'Site data']]) {
+      const row = toggleRow(label, '', true, () => {});
+      row.querySelector('.switch').dataset.cd = key;
+      box.appendChild(row);
+    }
+  });
+  page.querySelector('#open-downloads').addEventListener('click', () => navigate(tab, 'vantor://downloads'));
+  page.querySelector('#vault-open').addEventListener('click', openVault);
+  page.querySelector('#licences').addEventListener('click', () => {
+    openModal('Open-source licences',
+      '<p style="color:var(--muted);line-height:1.55">VANTOR for Windows is built with Electron and ' +
+      'Chromium (BSD-style licences; full texts ship inside the app resources). The bundled ad &amp; ' +
+      'tracker blocklist (' + blocklistSize + ' domains) is a curated compilation in the spirit of ' +
+      'EasyList/EasyPrivacy (CC BY-SA 3.0) and Peter Lowe\u2019s ad server list. News headlines come ' +
+      'from the public BBC News RSS feed. Search suggestions come from your chosen search provider.</p>',
+      () => true, 'Close');
+  });
+}
+function applyTheme() {
+  const s = settings();
+  const dark = s.theme === 'dark' ||
+    (s.theme === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+  document.body.classList.toggle('light', !dark);
+  document.documentElement.style.setProperty('--accent', s.accent);
+}
+
+/* ---------------- find in page ---------------- */
+function openFind() {
+  $('findbar').classList.remove('hidden');
+  $('find-input').focus(); $('find-input').select();
+}
+function doFind(forward) {
+  const tab = activeTab();
+  const q = $('find-input').value;
+  if (!tab || !tab.webview || !q) return;
+  tab.webview.findInPage(q, { forward: forward !== false, findNext: true });
+}
+function closeFind() {
+  $('findbar').classList.add('hidden');
+  const tab = activeTab();
+  if (tab && tab.webview) { try { tab.webview.stopFindInPage('clearSelection'); } catch (e) { /* ignore */ } }
+}
+
+/* ---------------- wiring ---------------- */
+document.addEventListener('error', (e) => {
+  const el = e.target;
+  if (el && el.tagName === 'IMG') {
+    if (el.dataset && el.dataset.letter) el.replaceWith(document.createTextNode(el.dataset.letter));
+    else el.style.visibility = 'hidden';
+  }
+}, true);
+async function init() {
+  S = await window.vantor.getState();
+  if (!S.quickLinks) {
+    S.quickLinks = [
+      { title: 'YouTube', url: 'https://www.youtube.com' },
+      { title: 'Google', url: 'https://www.google.com' },
+      { title: 'Wikipedia', url: 'https://www.wikipedia.org' },
+      { title: 'GitHub', url: 'https://github.com' }
+    ];
+  }
+  blocklistSize = await window.vantor.blocklistSize().catch(() => 766);
+  applyTheme();
+  const restore = settings().restoreSession && S.sessionTabs && S.sessionTabs.length;
+  if (restore) {
+    S.sessionTabs.slice(0, 12).forEach((url, i) =>
+      newTab({ url, activate: i === 0 }));
+  } else newTab();
+
+  $('new-tab').addEventListener('click', () => newTab());
+  $('new-private').addEventListener('click', () => newTab({ private: true }));
+  $('back').addEventListener('click', () => { const t = activeTab(); if (t.webview) t.webview.goBack(); });
+  $('forward').addEventListener('click', () => { const t = activeTab(); if (t.webview) t.webview.goForward(); });
+  $('reload').addEventListener('click', () => {
+    const t = activeTab(); if (!t.webview) return;
+    if (t.loading) t.webview.stop(); else t.webview.reload();
+  });
+  $('home').addEventListener('click', () => navigate(activeTab(), 'vantor://home'));
+  $('shield').addEventListener('click', () => togglePanel('shield-panel', buildShield));
+  $('menu').addEventListener('click', () => togglePanel('menu-panel', buildMenu));
+  $('bookmark-star').addEventListener('click', toggleBookmark);
+  $('lock').addEventListener('click', () => {
+    const t = activeTab();
+    toast(t.internal ? 'Internal VANTOR page'
+      : t.url.startsWith('https://') ? 'Connection is secure (HTTPS)' : 'Not secure (HTTP)');
+  });
+  const omni = $('omnibox');
+  omni.addEventListener('focus', () => { omni.select(); updateSuggestions(); });
+  omni.addEventListener('input', updateSuggestions);
+  omni.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      const item = sugSel >= 0 ? sugItems[sugSel] : null;
+      submitOmnibox(item ? item.action : omni.value);
+    } else if (e.key === 'ArrowDown') {
+      e.preventDefault(); selectSuggestion(Math.min(sugSel + 1, sugItems.length - 1));
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault(); selectSuggestion(Math.max(sugSel - 1, -1));
+    } else if (e.key === 'Escape') { hideSuggestions(); omni.blur(); syncChrome(); }
+  });
+  $('omni-clear').addEventListener('click', () => { omni.value = ''; omni.focus(); updateSuggestions(); });
+  $('find-input').addEventListener('input', () => doFind(true));
+  $('find-input').addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') doFind(!e.shiftKey);
+    if (e.key === 'Escape') closeFind();
+  });
+  $('find-next').addEventListener('click', () => doFind(true));
+  $('find-prev').addEventListener('click', () => doFind(false));
+  $('find-close').addEventListener('click', closeFind);
+
+  document.addEventListener('keydown', (e) => {
+    const mod = e.ctrlKey || e.metaKey;
+    const tab = activeTab();
+    if (mod && e.key.toLowerCase() === 't') { e.preventDefault(); newTab(); }
+    else if (mod && e.shiftKey && e.key.toLowerCase() === 'n') { e.preventDefault(); newTab({ private: true }); }
+    else if (mod && e.key.toLowerCase() === 'w') { e.preventDefault(); if (tab) closeTab(tab.id); }
+    else if (mod && e.shiftKey && e.key.toLowerCase() === 't') { e.preventDefault(); reopenClosed(); }
+    else if (mod && e.shiftKey && e.key.toLowerCase() === 'a') { e.preventDefault(); tabSearch(); }
+    else if (mod && e.shiftKey && e.key.toLowerCase() === 'b') {
+      e.preventDefault(); settings().bookmarkBar = !settings().bookmarkBar; persist(); syncChrome();
+    }
+    else if (mod && e.key.toLowerCase() === 'l') { e.preventDefault(); omni.focus(); omni.select(); }
+    else if (mod && e.key.toLowerCase() === 'r') { e.preventDefault(); reloadTab(tab); }
+    else if (mod && e.key.toLowerCase() === 'd') { e.preventDefault(); toggleBookmark(); }
+    else if (mod && e.key.toLowerCase() === 'f') { e.preventDefault(); openFind(); }
+    else if (mod && e.key.toLowerCase() === 'h') { e.preventDefault(); navigate(tab, 'vantor://history'); }
+    else if (mod && e.key.toLowerCase() === 'j') { e.preventDefault(); navigate(tab, 'vantor://downloads'); }
+    else if (mod && (e.key === '=' || e.key === '+')) { e.preventDefault(); setZoom(tab, tab.zoom + 0.1); }
+    else if (mod && e.key === '-') { e.preventDefault(); setZoom(tab, tab.zoom - 0.1); }
+    else if (mod && e.key === '0') { e.preventDefault(); setZoom(tab, 1); }
+    else if (e.altKey && e.key === 'ArrowLeft') { if (tab.webview) tab.webview.goBack(); }
+    else if (e.altKey && e.key === 'ArrowRight') { if (tab.webview) tab.webview.goForward(); }
+  });
+
+  document.querySelectorAll('[data-side]').forEach((el) =>
+    el.addEventListener('click', () => renderSidebar(el.dataset.side)));
+  renderSidebar('notes');
+  window.vantor.onBlocked(({ webContentsId, count }) => {
+    const tab = tabs.find((t) => t.webContentsId === webContentsId);
+    if (tab) { tab.blocked = count; if (tab.id === activeId) syncChrome(); }
+  });
+  window.vantor.onDownload((d) => {
+    if (d.isPrivate) {
+      // Private downloads are shown live but never persisted.
+      const existing = S.downloads.findIndex((x) => x.id === d.id);
+      if (d.state === 'progressing') {
+        if (existing >= 0) S.downloads[existing] = d; else S.downloads.unshift(d);
+      } else {
+        if (existing >= 0) S.downloads.splice(existing, 1);
+        toast(d.state === 'completed' ? 'Download finished: ' + d.filename : 'Download ' + d.state);
+      }
+    } else {
+      const existing = S.downloads.findIndex((x) => x.id === d.id);
+      if (existing >= 0) S.downloads[existing] = { ...S.downloads[existing], ...d };
+      else S.downloads.unshift(d);
+      if (d.state === 'completed') toast('Download finished: ' + d.filename);
+      persist();
+    }
+    const tab = activeTab();
+    if (tab && tab.internal === 'downloads') renderDownloads($('page'), tab);
+  });
+  window.vantor.onOpenTab(({ url }) => {
+    const tab = activeTab();
+    newTab({ url, private: !!(tab && tab.private) });
+  });
+}
+function toggleBookmark() {
+  const tab = activeTab();
+  if (!tab || tab.internal) { toast('Open a website to bookmark it'); return; }
+  const i = S.bookmarks.findIndex((b) => b.url === tab.url);
+  if (i >= 0) {
+    S.bookmarks.splice(i, 1); persist(); syncChrome(); toast('Bookmark removed');
+  } else {
+    S.bookmarks.unshift({ title: tab.title || hostOf(tab.url), url: tab.url, folder: '', time: Date.now() });
+    persist(); syncChrome(); toast('Bookmarked');
+  }
+}
+init();
+
+/* ---------------- Brave/Chrome-style extras ---------------- */
+function showTabMenu(tab) {
+  const panel = $('menu-panel');
+  panel.innerHTML = '';
+  menuRow(panel, '&#128204;', tab.pinned ? 'Unpin tab' : 'Pin tab', '', () => {
+    tab.pinned = !tab.pinned;
+    tabs.sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0));
+    renderTabs();
+  });
+  menuRow(panel, '&#128263;', tab.muted ? 'Unmute tab' : 'Mute tab', '', () => {
+    tab.muted = !tab.muted;
+    if (tab.webview) { try { tab.webview.setAudioMuted(tab.muted); } catch (e) { /* ignore */ } }
+    renderTabs();
+  });
+  menuRow(panel, '&#10697;', 'Duplicate tab', '', () =>
+    newTab({ url: tab.url, private: tab.private, pinned: tab.pinned }));
+  menuRow(panel, '&#8634;', 'Reopen closed tab', 'Ctrl+Shift+T', () => reopenClosed());
+  menuRow(panel, '&times;', 'Close tab', 'Ctrl+W', () => closeTab(tab.id));
+  panel.classList.remove('hidden');
+}
+function reopenClosed() {
+  const item = closedTabs.shift();
+  if (!item) { toast('No recently closed tabs'); return; }
+  newTab({ url: item.url });
+}
+function tabSearch() {
+  openModal('Search tabs',
+    '<input id="ts-q" placeholder="Type to filter open tabs">' +
+    '<div id="ts-list" style="margin-top:12px"></div>' +
+    (closedTabs.length ? '<div class="day-head">Recently closed</div>' +
+      closedTabs.map((c, i) => '<div class="list-row" data-closed="' + i + '">' +
+        '<div class="grow"><div class="title">' + esc(c.title || c.url) + '</div>' +
+        '<div class="url">' + esc(c.url) + '</div></div></div>').join('') : ''),
+    () => true, 'Close');
+  const render = () => {
+    const q = document.querySelector('#ts-q').value.toLowerCase();
+    const list = document.querySelector('#ts-list');
+    list.innerHTML = tabs
+      .filter((t) => !q || (t.title + t.url).toLowerCase().includes(q))
+      .map((t) => '<div class="list-row" data-tab="' + t.id + '">' +
+        '<div class="grow"><div class="title">' + (t.pinned ? '&#128204; ' : '') +
+        esc(t.title) + (t.private ? ' (private)' : '') + '</div>' +
+        '<div class="url">' + esc(t.url) + '</div></div></div>').join('') ||
+      '<div class="empty">No matching tabs</div>';
+    list.querySelectorAll('[data-tab]').forEach((el) => el.addEventListener('click', () => {
+      activateTab(Number(el.dataset.tab));
+      $('modal-root').innerHTML = '';
+    }));
+  };
+  document.querySelector('#ts-q').addEventListener('input', render);
+  document.querySelectorAll('[data-closed]').forEach((el) => el.addEventListener('click', () => {
+    const item = closedTabs.splice(Number(el.dataset.closed), 1)[0];
+    $('modal-root').innerHTML = '';
+    if (item) newTab({ url: item.url });
+  }));
+  render();
+}
+function renderBookmarkBar() {
+  const bar = $('bookmark-bar');
+  const show = settings().bookmarkBar && S.bookmarks.length;
+  bar.classList.toggle('hidden', !show);
+  if (!show) return;
+  bar.innerHTML = '';
+  const root = S.bookmarks.filter((b) => !b.folder).slice(0, 14);
+  for (const b of root) {
+    const el = document.createElement('button');
+    el.className = 'bm-chip';
+    el.innerHTML = '<img src="' + esc(faviconUrl(b.url)) + '" alt="">' + esc(b.title);
+    el.title = b.url;
+    el.addEventListener('click', () => navigate(activeTab(), b.url));
+    bar.appendChild(el);
+  }
+  for (const folder of S.folders) {
+    const items = S.bookmarks.filter((b) => b.folder === folder);
+    if (!items.length) continue;
+    const el = document.createElement('button');
+    el.className = 'bm-chip';
+    el.innerHTML = '&#128193; ' + esc(folder);
+    el.addEventListener('click', () => {
+      const panel = $('menu-panel');
+      panel.innerHTML = '';
+      for (const b of items) {
+        menuRow(panel, '&#9733;', b.title, '', () => navigate(activeTab(), b.url));
+      }
+      panel.classList.remove('hidden');
+    });
+    bar.appendChild(el);
+  }
+}
+function renderSidebar(which) {
+  document.querySelectorAll('[data-side]').forEach((el) =>
+    el.classList.toggle('sel', el.dataset.side === which));
+  const body = $('side-body');
+  if (!body) return;
+  const tab = activeTab();
+  if (which === 'notes') {
+    body.innerHTML = '<h3 style="margin:4px 0 10px">Notes</h3>' +
+      '<textarea id="side-notes" placeholder="Write a note… saved on this PC only.">' +
+      esc(S.notes || '') + '</textarea>';
+    body.querySelector('#side-notes').addEventListener('input', (e) => {
+      S.notes = e.target.value; persist();
+    });
+    return;
+  }
+  const items = which === 'bookmarks' ? S.bookmarks
+    : which === 'history' ? S.history.slice(0, 30)
+    : S.downloads;
+  body.innerHTML = '<h3 style="margin:4px 0 10px;text-transform:capitalize">' + which + '</h3>' +
+    (items.length ? items.map((item) => which === 'downloads'
+      ? '<div class="list-row" style="cursor:default"><div class="grow"><div class="title">' +
+        esc(item.filename) + '</div><div class="url">' + esc(item.state) + '</div></div></div>'
+      : rowHtml(item)).join('')
+      : '<div class="empty">Nothing here yet.</div>');
+  if (tab) wireRows(body, tab);
+}
+async function readerMode(tab) {
+  if (!tab.webview || tab.internal) { toast('Open an article page first'); return; }
+  const extract = `(function(){try{
+    var clone=document.cloneNode(true);
+    clone.querySelectorAll('script,style,nav,header,footer,aside,form,iframe,noscript').forEach(function(n){n.remove();});
+    var best=null,bestScore=0;
+    clone.querySelectorAll('article,main,[role=main],div,section').forEach(function(el){
+      var ps=el.querySelectorAll('p');var len=0;
+      ps.forEach(function(p){len+=p.textContent.trim().length;});
+      if(len>bestScore){bestScore=len;best=el;}
+    });
+    var root=best||clone.body;
+    var paras=[];root.querySelectorAll('h1,h2,h3,p,li,blockquote').forEach(function(n){
+      var t=n.textContent.trim().replace(/\\s+/g,' ');
+      if(t.length>40||/^H[123]$/.test(n.tagName))paras.push({tag:n.tagName.toLowerCase(),text:t});
+    });
+    return {title:document.title,paras:paras.slice(0,200)};
+  }catch(e){return null;}})()`;
+  let data = null;
+  try { data = await tab.webview.executeJavaScript(extract); } catch (e) { /* ignore */ }
+  if (!data || !data.paras.length) { toast('Reader mode found no article text here'); return; }
+  tab.internal = 'reader';
+  tab.readerData = data;
+  renderTabs(); syncChrome();
+}
+function renderReader(page, tab) {
+  const data = tab.readerData || { title: tab.title, paras: [] };
+  page.innerHTML = '<div class="page-inner reader">' +
+    '<button class="btn ghost" id="reader-close">&#8592; Back to page</button>' +
+    '<h1>' + esc(data.title) + '</h1><p style="color:var(--muted)">' + esc(hostOf(tab.url)) + '</p>' +
+    data.paras.map((p) => p.tag.startsWith('h')
+      ? '<h2>' + esc(p.text) + '</h2>' : '<p>' + esc(p.text) + '</p>').join('') + '</div>';
+  page.querySelector('#reader-close').addEventListener('click', () => {
+    tab.internal = null; renderTabs(); syncChrome();
+  });
+}
+async function screenshot(tab) {
+  if (!tab.webview || tab.internal) { toast('Open a web page first'); return; }
+  try {
+    const image = await tab.webview.capturePage();
+    const file = await window.vantor.saveScreenshot(image.toDataURL());
+    toast(file ? 'Screenshot saved to Pictures' : 'Screenshot failed');
+  } catch (e) { toast('Screenshot failed'); }
+}
+async function qrCode(tab) {
+  if (tab.internal) { toast('Open a web page first'); return; }
+  const dataUrl = await window.vantor.qrDataUrl(tab.url);
+  openModal('QR code for this page',
+    (dataUrl ? '<img class="qr-img" src="' + dataUrl + '" alt="QR code">' : '<p>Could not generate QR code.</p>') +
+    '<p style="color:var(--muted);word-break:break-all;text-align:center">' + esc(tab.url) + '</p>',
+    () => true, 'Close');
+}
+async function pictureInPicture(tab) {
+  if (!tab.webview || tab.internal) { toast('Open a page with a video first'); return; }
+  try {
+    const ok = await tab.webview.executeJavaScript(
+      "(async()=>{const v=document.querySelector('video');if(!v)return false;" +
+      "try{await v.requestPictureInPicture();return true;}catch(e){return false;}})()");
+    toast(ok ? 'Picture-in-picture started' : 'No playable video found on this page');
+  } catch (e) { toast('Picture-in-picture not available here'); }
+}
+function translatePage(tab) {
+  if (tab.internal || !/^https?:/.test(tab.url)) { toast('Open a web page first'); return; }
+  const url = 'https://translate.google.com/translate?sl=auto&tl=en&u=' + encodeURIComponent(tab.url);
+  newTab({ url, private: tab.private });
+  toast('Opening Google Translate in a new tab');
+}
+function toggleSplit(tab) {
+  if (tab.splitWith) { tab.splitWith = null; syncChrome(); return; }
+  const other = tabs.find((t) => t.id !== tab.id && !t.internal);
+  if (!other) {
+    const created = newTab({ activate: false });
+    tab.splitWith = created.id;
+  } else tab.splitWith = other.id;
+  if (!tab.webview && !tab.internal) ensureWebview(tab);
+  const partner = tabs.find((t) => t.id === tab.splitWith);
+  if (partner && !partner.webview && !partner.internal) {
+    const wv = ensureWebview(partner);
+    wv.setAttribute('src', partner.url);
+  }
+  syncChrome();
+  toast('Split view — menu again to close');
+}
+function injectForceDark(tab) {
+  if (!tab.webview) return;
+  const host = hostOf(tab.url);
+  const on = settings().forceDarkPages || siteSetting(host, 'forceDark') === true;
+  if (!on) return;
+  const js = "(function(){try{if(document.getElementById('vantor-force-dark'))return;" +
+    "var s=document.createElement('style');s.id='vantor-force-dark';" +
+    "s.textContent='html{filter:invert(1) hue-rotate(180deg)!important;background:#111!important}" +
+    "img,video,canvas,iframe{filter:invert(1) hue-rotate(180deg)!important}';" +
+    "(document.head||document.documentElement).appendChild(s);}catch(e){}})()";
+  tab.webview.executeJavaScript(js).catch(() => {});
+}
+async function openVault() {
+  const available = await window.vantor.vaultAvailable();
+  if (!available) {
+    openModal('Passwords',
+      '<p style="color:var(--muted)">OS-backed encryption is not available on this PC, ' +
+      'so VANTOR will not store passwords. Plaintext storage is never used.</p>',
+      () => true, 'Close');
+    return;
+  }
+  const list = await window.vantor.vaultList();
+  openModal('Password vault',
+    '<p style="color:var(--muted)">Encrypted with Windows-backed safe storage. ' +
+    'Manual vault only — no autofill yet.</p>' +
+    (list.length ? list.map((v, i) =>
+      '<div class="toggle-row"><div class="grow">' + esc(v.site) +
+      '<span class="hint">' + esc(v.username) + '</span></div>' +
+      '<button class="btn ghost" data-reveal="' + i + '">Copy password</button>' +
+      '<button class="btn ghost" data-vdel="' + i + '">Delete</button></div>').join('')
+      : '<p style="color:var(--muted)">No saved passwords yet.</p>') +
+    '<label>Site</label><input id="v-site" placeholder="example.com">' +
+    '<label>Username</label><input id="v-user">' +
+    '<label>Password</label><input id="v-pass" type="password">',
+    async (root) => {
+      const site = root.querySelector('#v-site').value.trim();
+      const username = root.querySelector('#v-user').value.trim();
+      const password = root.querySelector('#v-pass').value;
+      if (!site || !password) { toast('Enter a site and password'); return false; }
+      await window.vantor.vaultAdd({ site, username, password });
+      toast('Saved to encrypted vault');
+    }, 'Add');
+  document.querySelectorAll('[data-reveal]').forEach((el) => el.addEventListener('click', async () => {
+    const pw = await window.vantor.vaultReveal(Number(el.dataset.reveal));
+    if (pw) { navigator.clipboard.writeText(pw).catch(() => {}); toast('Password copied'); }
+  }));
+  document.querySelectorAll('[data-vdel]').forEach((el) => el.addEventListener('click', async () => {
+    await window.vantor.vaultDelete(Number(el.dataset.vdel));
+    $('modal-root').innerHTML = ''; openVault();
+  }));
+}
+
+function privacyStatsHtml() {
+  const blocked = S.blockedTotal || 0;
+  // Honest estimates, labelled as such (Brave shows the same kind of
+  // estimate): ~50 KB and ~0.1 s saved per blocked request on average.
+  const dataMb = blocked * 0.05;
+  const data = dataMb >= 1024 ? (dataMb / 1024).toFixed(1) + ' GB'
+    : dataMb >= 1 ? dataMb.toFixed(1) + ' MB' : Math.round(blocked * 50) + ' KB';
+  const secs = blocked * 0.1;
+  const time = secs >= 3600 ? (secs / 3600).toFixed(1) + ' h'
+    : secs >= 60 ? Math.round(secs / 60) + ' min' : Math.round(secs) + ' s';
+  return '<div class="section" style="max-width:640px"><h2>Privacy stats</h2>' +
+    '<div class="stat-grid">' +
+    '<div class="stat"><b>' + blocked + '</b><span>trackers &amp; ads blocked</span></div>' +
+    '<div class="stat"><b>' + data + '</b><span>data saved (estimated)</span></div>' +
+    '<div class="stat"><b>' + time + '</b><span>time saved (estimated)</span></div>' +
+    '</div></div>';
+}
