@@ -6,7 +6,7 @@
   "sizeBytes": 186153,
   "notes": "Tab switcher fix: tab cards now render properly in a Brave-style grid with previews, titles and domains; header and tab search anchored at the top in light and dark themes.",
   "force": false,
-  "pcVersion": "1.1.1",
+  "pcVersion": "1.1.2",
   "pcUrl": "https://github.com/dipu69-star/vantor/releases/download/v1.0.0-pc/VANTOR-Setup.exe",
-  "pcNotes": "Floating \"Download this video\" button on direct video files (normal and private windows, can be turned off in Settings > Browsing), downloading through the fast download manager. Plus everything from 1.1.0: separate fully-private window, in-app auto-update, Brave-style new-tab button and multi-connection downloads."
+  "pcNotes": "Video download button now appears inside embedded players (iframes) too, shows briefly when a video starts playing, and a download icon appears in the toolbar whenever a direct video file is detected on the page \u2014 click it to download through the fast download manager. Works in normal and private windows. Streaming sites like YouTube remain excluded."
 }
