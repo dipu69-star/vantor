@@ -1,0 +1,21 @@
+! Vero bundled fallback filters (used only when EasyList/EasyPrivacy cannot be fetched and no cache exists)
+||doubleclick.net^
+||googlesyndication.com^
+||google-analytics.com^
+||googletagmanager.com^
+||connect.facebook.net^
+||scorecardresearch.com^
+||hotjar.com^
+||mixpanel.com^
+||segment.io^
+||amplitude.com^
+||criteo.com^
+||taboola.com^
+||outbrain.com^
+||amazon-adsystem.com^
+||adsrvr.org^
+||moatads.com^
+||quantserve.com^
+||fullstory.com^
+||clarity.ms^
+||ads.example.com^
