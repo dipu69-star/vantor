@@ -354,3 +354,82 @@ body.private .tab.active{box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--acce
   .res-thumb{width:92px;height:72px}
   .results-head{gap:10px}
 }
+
+/* V browser 1.5 clean spacious search results (open layout, no boxed cards) */
+:root{--res-link:#8ab4f8;--res-snippet:#b8c4d6}
+body.light{--res-link:#1558d6;--res-snippet:#3c4043}
+body.private,body.private-window{--res-link:#c4b5fd;--res-snippet:#c9c2e4}
+body.light #page:has(.results-page){background:#fff}
+.results-page{max-width:760px;padding:8px 12px 40px}
+.results-head{gap:18px}
+.results-logo{width:46px;height:46px;border-radius:13px}
+.results-search{box-shadow:none;border:1px solid var(--border);background:var(--surface)}
+body.light .results-search{background:#fff}
+.results-search input{font-size:16px}
+.results-cats{display:flex;gap:26px;flex-wrap:wrap;margin:26px 2px 0;
+  border-bottom:1px solid var(--border);padding:0 2px}
+.res-tab{padding:10px 2px 12px;font-size:14.5px;color:var(--muted);
+  border-bottom:3px solid transparent;margin-bottom:-1px;transition:color .15s}
+.res-tab:hover{color:var(--text)}
+.res-tab.sel{color:var(--text);font-weight:650;border-bottom-color:var(--accent)}
+#results-body{padding-top:10px}
+.res-note{background:var(--surface2);box-shadow:none;border-radius:16px;
+  padding:18px 22px;margin:22px 0 6px}
+body.light .res-note{background:#f1f5fb}
+.res-knowledge{background:var(--surface2);box-shadow:none;border-radius:20px;
+  padding:26px 28px;margin:26px 0 8px;gap:24px;align-items:flex-start}
+body.light .res-knowledge{background:#f6f8fc}
+.res-knowledge-main{flex:1;min-width:0}
+.res-knowledge h2{font-size:27px;font-weight:700;margin:0 0 4px}
+.res-knowledge-source{color:var(--muted);font-size:13.5px;margin-bottom:14px}
+.res-knowledge p{color:var(--res-snippet);font-size:15px;line-height:1.7;margin:0}
+.res-knowledge img{width:140px;height:140px;border-radius:16px}
+.res-list{gap:0;margin-top:6px}
+.res-card{background:transparent;box-shadow:none;border-radius:0;
+  padding:24px 2px;gap:22px;align-items:flex-start}
+.res-card:hover{background:transparent}
+.res-card:hover .res-title{text-decoration:underline}
+.res-site{gap:11px;font-size:13px;margin-bottom:5px}
+.res-favicon{width:30px;height:30px;border-radius:50%;flex:none;
+  background:var(--surface2);display:inline-flex;align-items:center;
+  justify-content:center;overflow:hidden;color:var(--muted);font-weight:700}
+body.light .res-favicon{background:#f1f3f4}
+.res-favicon img{width:18px;height:18px;border-radius:4px}
+.res-site-text{display:flex;flex-direction:column;line-height:1.35;min-width:0}
+.res-site-name{font-size:14px;font-weight:550;color:var(--text)}
+.res-host{font-size:12.5px;color:var(--muted);overflow:hidden;
+  text-overflow:ellipsis;white-space:nowrap;max-width:560px}
+.res-title{font-size:20px;font-weight:500;color:var(--res-link);
+  margin:2px 0 5px;line-height:1.35}
+.res-snippet{color:var(--res-snippet);font-size:14.5px;line-height:1.65;
+  max-width:68ch}
+.res-age{color:var(--muted);margin:0;font-size:inherit;white-space:normal}
+.res-thumb{width:118px;height:88px;border-radius:14px;margin-top:4px}
+.res-images{gap:22px 18px;margin-top:24px}
+.res-image{background:transparent;box-shadow:none;border-radius:0;overflow:visible}
+.res-image img{border-radius:14px;height:158px}
+.res-image figcaption{padding:9px 2px 0}
+.res-related{margin-top:40px;border-top:1px solid var(--border);padding-top:24px}
+.res-related h2{font-size:17px;letter-spacing:0;text-transform:none;
+  color:var(--text);font-weight:650;margin-bottom:10px}
+.res-related>div{display:block}
+.res-related-item{display:block;width:100%;text-align:left;padding:11px 2px;
+  font-size:15px;color:var(--res-link);border-bottom:1px solid
+  color-mix(in srgb,var(--border) 55%,transparent)}
+.res-related-item:hover{text-decoration:underline}
+.res-loading{gap:30px;margin-top:30px}
+.res-skel{height:auto;background:transparent;animation:none}
+.res-skel::before,.res-skel::after{content:"";display:block;border-radius:6px;
+  background:var(--surface2);animation:res-pulse 1.2s ease-in-out infinite}
+.res-skel::before{height:16px;width:46%;margin-bottom:12px}
+.res-skel::after{height:13px;width:88%}
+.results-page .search-engine-note{margin-top:38px}
+.results-page .empty{padding:52px 0}
+@media (max-width:700px){
+  .results-page{padding:4px 2px 32px}
+  .results-cats{gap:18px}
+  .res-knowledge{flex-direction:column-reverse;padding:22px}
+  .res-knowledge img{width:100%;height:190px}
+  .res-thumb{width:92px;height:72px}
+  .res-title{font-size:18.5px}
+}

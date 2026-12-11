@@ -1214,19 +1214,32 @@ function resultCardHtml(r, category) {
       '" alt="" loading="lazy">'
     : '';
   const meta = [r.age, r.duration, r.views ? r.views + ' views' : '']
-    .filter(Boolean).join(' · ');
+    .filter(Boolean).join(' \u00b7 ');
+  let crumb = r.host || '';
+  try {
+    const u = new URL(r.url);
+    const parts = u.pathname.split('/').filter(Boolean).slice(0, 2)
+      .map((x) => { try { return decodeURIComponent(x); } catch (e) { return x; } });
+    if (parts.length) crumb += ' \u203a ' + parts.join(' \u203a ');
+  } catch (e) { /* keep host */ }
   return '<article class="res-card" data-res-url="' + esc(r.url) + '">' +
     '<div class="res-main">' +
       '<div class="res-site">' +
-        (r.favicon ? '<img src="' + esc(r.favicon) +
-          '" alt="">' : '') +
-        '<span class="res-site-name">' + esc(r.site || r.host) + '</span>' +
-        '<span class="res-host">' + esc(r.host) + '</span>' +
-        (meta ? '<span class="res-age">' + esc(meta) + '</span>' : '') +
+        '<span class="res-favicon">' +
+          (r.favicon ? '<img src="' + esc(r.favicon) + '" alt="">'
+            : '<span>' + esc((r.site || r.host || '?').slice(0, 1).toUpperCase()) + '</span>') +
+        '</span>' +
+        '<span class="res-site-text">' +
+          '<span class="res-site-name">' + esc(r.site || r.host) + '</span>' +
+          '<span class="res-host">' + esc(crumb) + '</span>' +
+        '</span>' +
       '</div>' +
       '<h3 class="res-title">' + esc(r.title) + '</h3>' +
-      (r.snippet ? '<p class="res-snippet">' + esc(r.snippet) + '</p>' : '') +
-      '<div class="res-url">' + esc(r.url) + '</div>' +
+      (r.snippet ? '<p class="res-snippet">' +
+        (meta ? '<span class="res-age">' + esc(meta) + ' \u2014 </span>' : '') +
+        esc(r.snippet) + '</p>'
+        : (meta ? '<p class="res-snippet"><span class="res-age">' +
+          esc(meta) + '</span></p>' : '')) +
     '</div>' + thumb + '</article>';
 }
 function renderResults(page, tab) {
@@ -1244,10 +1257,10 @@ function renderResults(page, tab) {
         '<button type="submit">Search</button>' +
       '</form>' +
     '</div>' +
-    '<div class="search-cats results-cats">' + SEARCH_CATEGORIES.map(([id, label]) =>
-      '<button type="button" class="chip' + (id === category ? ' sel' : '') +
+    '<nav class="results-cats">' + SEARCH_CATEGORIES.map(([id, label]) =>
+      '<button type="button" class="res-tab' + (id === category ? ' sel' : '') +
       '" data-res-cat="' + id + '">' + label +
-      (id === 'maps' ? ' &#8599;' : '') + '</button>').join('') + '</div>' +
+      (id === 'maps' ? ' &#8599;' : '') + '</button>').join('') + '</nav>' +
     '<div id="results-body"><div class="res-loading">' +
       '<div class="res-skel"></div><div class="res-skel"></div>' +
       '<div class="res-skel"></div></div></div>' +
@@ -1336,11 +1349,11 @@ function renderResults(page, tab) {
     const k = data.knowledge;
     if (k && (k.title || k.text)) {
       html += '<aside class="res-knowledge" data-res-url="' + esc(k.url || '') + '">' +
-        (k.image ? '<img src="' + esc(k.image) +
-          '" alt="">' : '') +
-        '<div><h2>' + esc(k.title) + '</h2><p>' + esc(k.text) + '</p>' +
-        (k.source ? '<div class="res-host">' + esc(k.source) + '</div>' : '') +
-        '</div></aside>';
+        '<div class="res-knowledge-main"><h2>' + esc(k.title) + '</h2>' +
+        (k.source ? '<div class="res-knowledge-source">' + esc(k.source) + '</div>' : '') +
+        '<p>' + esc(k.text) + '</p></div>' +
+        (k.image ? '<img src="' + esc(k.image) + '" alt="">' : '') +
+        '</aside>';
     }
     if (category === 'images' && data.results.length) {
       html += '<div class="res-images">' + data.results.map((r) =>
@@ -1357,7 +1370,7 @@ function renderResults(page, tab) {
     }
     if (data.related && data.related.length) {
       html += '<div class="res-related"><h2>Related searches</h2><div>' +
-        data.related.map((r) => '<button class="chip" data-related="' +
+        data.related.map((r) => '<button class="res-related-item" data-related="' +
           esc(r) + '">' + esc(r) + '</button>').join('') + '</div></div>';
     }
     html += '<div class="search-engine-note">' +
@@ -1624,12 +1637,15 @@ function wireSearchKeySettings(page, tab) {
   const show = (st, extra) => {
     if (!status.isConnected) return;
     const mine = st && st.providers ? st.providers[provider] : null;
-    status.textContent = extra || (mine && mine.hasKey
-      ? (mine.stored ? 'Key saved (encrypted on this PC). Full results on.'
-         : 'Key active for this run only — Windows encryption unavailable.')
-      : 'No ' + SEARCH_PROVIDERS[provider].short +
-        ' key yet — limited results.');
-    remove.classList.toggle('hidden', !(mine && mine.hasKey));
+    status.textContent = extra || (mine && mine.builtIn
+      ? 'Built-in key active — full results on, no setup needed. ' +
+        'Paste your own key to use it instead.'
+      : mine && mine.hasKey
+        ? (mine.stored ? 'Your key saved (encrypted on this PC). Full results on.'
+           : 'Your key active for this run only — Windows encryption unavailable.')
+        : 'No ' + SEARCH_PROVIDERS[provider].short +
+          ' key yet — limited results.');
+    remove.classList.toggle('hidden', !(mine && mine.userKey));
   };
   const refresh = () => window.vantor.searchKeyStatus()
     .then((st) => {
@@ -1674,7 +1690,7 @@ function wireSearchKeySettings(page, tab) {
     const r = await window.vantor.searchKeyClear(provider).catch(() => null);
     input.value = '';
     show(r && r.ok ? r : null);
-    toast('API key removed');
+    toast(provider === 'tavily' ? 'Your key removed — built-in key active' : 'API key removed');
   });
 }
 function renderSettings(page, tab) {

@@ -1380,6 +1380,20 @@ ipcMain.handle('suggestions', (e, engine, query) =>
  * says so. No key: DuckDuckGo Instant Answer + Wikipedia.
  * Private windows may use the key; nothing is recorded. */
 const searchKeyMemory = {}; // provider -> key (memory only if no encryption)
+// Built-in default Tavily key (owner's own, embedded at his order so search
+// works with no setup). Obfuscated split/XOR, decoded only in main process;
+// renderer never receives it. A user-pasted key overrides it.
+const BUILTIN_SEED = [90,60,145,7,228,107,40,211];
+const BUILTIN_PARTS = [[46,111,183,17,93,191,188,232,19,2,206,233,22,195,23,182,95], [30,123,247,82,80,67,234,116,217,33,209,164,60,73,209,203,175,22], [121,155,94,32,24,214,228,246,124,193,141,253,82,159,31,147,49,6]];
+function builtinTavilyKey() {
+  const bytes = [].concat(...BUILTIN_PARTS);
+  return Buffer.from(bytes.map((b, i) =>
+    b ^ BUILTIN_SEED[i % BUILTIN_SEED.length] ^ ((i * 37) & 0xff))).toString('utf8');
+}
+function hasUserSearchKey(provider) {
+  return !!(searchKeyMemory[provider] ||
+    (store.searchApi.keys && store.searchApi.keys[provider]));
+}
 function activeProvider() {
   return searchData.PROVIDERS[store.searchApi.provider]
     ? store.searchApi.provider : 'tavily';
@@ -1395,7 +1409,7 @@ function readSearchKey(provider) {
       return searchKeyMemory[id];
     }
   } catch (e) { crashLog('search-key-read', e); }
-  return '';
+  return id === 'tavily' ? builtinTavilyKey() : '';
 }
 function searchKeyStatus() {
   let encryption = false;
@@ -1404,7 +1418,9 @@ function searchKeyStatus() {
   for (const id of Object.keys(searchData.PROVIDERS)) {
     providers[id] = {
       hasKey: !!readSearchKey(id),
-      stored: !!(store.searchApi.keys && store.searchApi.keys[id])
+      stored: !!(store.searchApi.keys && store.searchApi.keys[id]),
+      userKey: hasUserSearchKey(id),
+      builtIn: id === 'tavily' && !hasUserSearchKey(id)
     };
   }
   const provider = activeProvider();

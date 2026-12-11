@@ -15,6 +15,17 @@ function stripHtml(s) {
     .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
     .replace(/&quot;/g, '"').replace(/&#0?39;|&apos;/g, "'")
     .replace(/&nbsp;/g, ' ')
+    // Markdown / citation artifacts (Tavily content is raw page markdown):
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')      // images -> alt text
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')       // links -> link text
+    .replace(/\(\s*#cite[^)]*\)/gi, '')            // (#cite_note-3)
+    .replace(/\\?\[\\?\d+\\?\]/g, '')          // [3] and \[3\]
+    .replace(/\[cite[^\]]*\]/gi, '')
+    .replace(/(^|\s)#{1,6}\s+/g, '$1')               // # / ## headings
+    .replace(/\*\*([^*]+)\*\*/g, '$1')             // **bold**
+    .replace(/__([^_]+)__/g, '$1')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\s+([,.;:!?])/g, '$1')
     .replace(/\s+/g, ' ').trim();
 }
 function hostOf(url) {
