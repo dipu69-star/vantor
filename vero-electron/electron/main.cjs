@@ -24,6 +24,8 @@ let config = {
     cookies:'cross-site', fingerprinting:'standard', blockSocial:false},
   shields: {}, social: {facebook:true, twitter:true, linkedin:true, google:true},
   permissions: {}, downloadDir: '', askDownload: false, dnt: true, gpc: true,
+  proxy: {enabled: false, type: 'http', host: '', port: '', username: '', password: '',
+    bypass: 'localhost,127.0.0.1'},
 };
 const hostOf = u => { try { return new URL(u).hostname.replace(/^www\./,''); } catch { return ''; } };
 const shieldsFor = host => ({...config.shieldsDefault, ...(config.shields[host] || {})});
@@ -99,6 +101,30 @@ function reportBlocked(item) {
   }, 400);
 }
 
+/* ---- direct-media sniffing (download button) ----
+   Same hard boundary as the renderer: plain media files only, never
+   streaming/DRM platforms, never .m3u8/.mpd, never blob:/MSE. */
+const MEDIA_EXT_RE = /\.(mp4|webm|mov|m4v|ogv|mkv|avi)(\?|#|$)/i;
+const BLOCKED_MEDIA_HOSTS = ['youtube.com','youtu.be','googlevideo.com','vimeo.com',
+  'twitch.tv','netflix.com','hotstar.com','primevideo.com','disneyplus.com',
+  'hulu.com','max.com','hbomax.com','peacocktv.com','paramountplus.com',
+  'tv.apple.com','spotify.com','soundcloud.com'];
+const mediaHostBlocked = u => { try { const h = new URL(u).hostname.replace(/^www\./,'');
+  return BLOCKED_MEDIA_HOSTS.some(b => h === b || h.endsWith('.' + b)); } catch { return true; } };
+function sniffMedia(details) {
+  try {
+    const {url, resourceType} = details;
+    if (resourceType !== 'media' && !MEDIA_EXT_RE.test(url)) return;
+    if (!/^https?:$/i.test(new URL(url).protocol)) return;
+    if (/\.(m3u8|mpd)(\?|#|$)/i.test(url) || !MEDIA_EXT_RE.test(url)) return;
+    const pageUrl = details.referrer || details.frame?.url || '';
+    if (mediaHostBlocked(url) || (pageUrl && mediaHostBlocked(pageUrl))) return;
+    const m = url.match(/(\d{3,4})p\b/i);
+    broadcast('vero:media', {url, pageUrl, webContentsId: details.webContentsId,
+      height: m ? +m[1] : 0, label: m ? m[1] + 'p' : ''});
+  } catch {}
+}
+
 function setupSession(sess, isPrivate) {
   sess.webRequest.onBeforeRequest((details, callback) => {
     const {url, resourceType} = details;
@@ -136,6 +162,7 @@ function setupSession(sess, isPrivate) {
         if (match) return block(resourceType === 'script' ? 'script' : 'tracker');
       } catch (e) { /* never break browsing on filter errors */ }
     }
+    sniffMedia(details);
     callback({});
   });
 
@@ -214,6 +241,72 @@ function setupSession(sess, isPrivate) {
 }
 const downloads = new Map();
 
+/* ---------------- VPN / proxy (user-supplied only) ----------------
+   No bundled/free servers: the user enters their own HTTP/SOCKS5 proxy.
+   Applied to every session (normal + private) via session.setProxy. */
+const proxySessions = () => [session.defaultSession,
+  session.fromPartition('persist:vero'),
+  session.fromPartition('vero-private'),
+  session.fromPartition('vero-shell-private')];
+function proxyRulesFor(px) {
+  if (!px || !px.enabled) return null;
+  const host = String(px.host || '').trim();
+  const port = parseInt(px.port, 10);
+  if (!host || /[\s/:@]/.test(host) || !(port >= 1 && port <= 65535)) return 'invalid';
+  const type = ['http','https','socks5','socks4'].includes(px.type) ? px.type : 'http';
+  if (type.startsWith('socks')) return `${type}://${host}:${port}`;
+  return `http=${host}:${port};https=${host}:${port}`;
+}
+async function applyProxy(px) {
+  const rules = proxyRulesFor(px);
+  if (rules === 'invalid') return {ok: false, error: 'Enter a valid proxy host and port (1–65535).'};
+  const cfg = rules
+    ? {proxyRules: rules, proxyBypassRules: String(px.bypass || 'localhost,127.0.0.1')}
+    : {mode: 'direct'};
+  for (const sess of proxySessions()) {
+    try { await sess.setProxy(cfg); } catch (e) { return {ok: false, error: e.message}; }
+  }
+  console.log('[proxy]', rules ? 'on: ' + rules : 'off (direct)');
+  return {ok: true, enabled: !!rules};
+}
+app.on('login', (event, webContents, details, authInfo, callback) => {
+  const px = config.proxy || {};
+  if (authInfo.isProxy && px.enabled && px.username) {
+    event.preventDefault();
+    callback(px.username, px.password || '');
+  }
+});
+ipcMain.handle('vero:proxy-apply', async (e, px) => {
+  config.proxy = {...config.proxy, ...(px || {})};
+  return applyProxy(config.proxy);
+});
+ipcMain.handle('vero:proxy-test', async (e, px) => {
+  if (px) { config.proxy = {...config.proxy, ...px};
+    const applied = await applyProxy(config.proxy);
+    if (!applied.ok) return applied; }
+  const sess = session.fromPartition('persist:vero');
+  return await new Promise(resolve => {
+    let done = false;
+    const finish = r => { if (!done) { done = true; resolve(r); } };
+    try {
+      const req = net.request({url: 'https://api.ipify.org?format=json', session: sess});
+      const timer = setTimeout(() => { try { req.abort(); } catch {}
+        finish({ok: false, error: 'Timed out — proxy may be unreachable.'}); }, 12000);
+      req.on('response', res => {
+        let body = '';
+        res.on('data', c => body += c);
+        res.on('end', () => { clearTimeout(timer);
+          try { finish({ok: true, ip: JSON.parse(body).ip,
+            enabled: !!(config.proxy && config.proxy.enabled)}); }
+          catch { finish({ok: false, error: 'Unexpected response (HTTP ' + res.statusCode + ').'}); } });
+      });
+      req.on('error', err => { clearTimeout(timer);
+        finish({ok: false, error: err.message}); });
+      req.end();
+    } catch (err) { finish({ok: false, error: err.message}); }
+  });
+});
+
 /* ---------------- windows ---------------- */
 function createWindow(privateMode = false, urls = []) {
   const win = new BrowserWindow({
@@ -285,7 +378,11 @@ ipcMain.handle('vero:save-state', (e, state) => {
   }, 250);
   return true;
 });
-ipcMain.on('vero:config', (e, cfg) => { config = {...config, ...cfg}; });
+ipcMain.on('vero:config', (e, cfg) => {
+  const prevProxy = JSON.stringify(config.proxy || {});
+  config = {...config, ...cfg};
+  if (cfg.proxy && JSON.stringify(cfg.proxy) !== prevProxy) applyProxy(config.proxy);
+});
 ipcMain.handle('vero:shields-status', () => shieldsStatus);
 ipcMain.on('vero:window', (e, action) => {
   const win = BrowserWindow.fromWebContents(e.sender); if (!win) return;
@@ -383,8 +480,12 @@ ipcMain.on('vero:update-install', () => {
 /* ---------------- lifecycle ---------------- */
 app.whenReady().then(async () => {
   setupSession(session.defaultSession, false);
+  setupSession(session.fromPartition('persist:vero'), false);      // normal tab guests
   setupSession(session.fromPartition('vero-private'), true);       // in-memory: no persist:
   setupSession(session.fromPartition('vero-shell-private'), true);
+  try { const saved = JSON.parse(fs.readFileSync(stateFile(), 'utf8'));
+    if (saved?.settings?.proxy) { config.proxy = {...config.proxy, ...saved.settings.proxy};
+      await applyProxy(config.proxy); } } catch {}
   const win = createWindow(false);
   initShields();
   initUpdater();
@@ -459,6 +560,32 @@ async function runSmoke(win) {
       return fail('updater IPC');
     console.log('SMOKE shields', shieldsStatus, 'blocks-doubleclick=', blocked);
     if (!blocked) return fail('adblock engine did not match doubleclick');
+    // media-download boundary: direct files yes, streaming/manifests/blob no
+    const media = await win.webContents.executeJavaScript(`(() => {
+      const f = window.__veroMedia && window.__veroMedia.isDownloadableMedia;
+      if (!f) return null;
+      return {
+        mp4: f('https://cdn.example.com/movie-720p.mp4', 'https://example.com/watch'),
+        webm: f('https://cdn.example.com/clip.webm?x=1', ''),
+        youtube: f('https://www.youtube.com/watch?v=abc', ''),
+        googlevideo: f('https://r1---sn.googlevideo.com/videoplayback.mp4', ''),
+        netflix: f('https://cdn.example.com/a.mp4', 'https://www.netflix.com/watch/1'),
+        hls: f('https://cdn.example.com/stream.m3u8', ''),
+        dash: f('https://cdn.example.com/stream.mpd', ''),
+        blob: f('blob:https://example.com/1234', ''),
+      };
+    })()`);
+    console.log('SMOKE media', JSON.stringify(media));
+    if (!media || !media.mp4 || !media.webm || media.youtube || media.googlevideo ||
+        media.netflix || media.hls || media.dash || media.blob)
+      return fail('media boundary');
+    // proxy IPC: invalid config rejected, disabled config applies cleanly
+    const pxBad = await win.webContents.executeJavaScript(
+      `window.vero.applyProxy({enabled:true,type:'http',host:'',port:''})`);
+    const pxOff = await win.webContents.executeJavaScript(
+      `window.vero.applyProxy({enabled:false,type:'http',host:'',port:''})`);
+    console.log('SMOKE proxy', JSON.stringify({pxBad, pxOff}));
+    if (!pxBad || pxBad.ok || !pxOff || !pxOff.ok) return fail('proxy IPC');
     clearTimeout(timeout);
     try { const img = await win.webContents.capturePage();
       fs.writeFileSync('/tmp/vero-smoke.png', img.toPNG()); } catch {}

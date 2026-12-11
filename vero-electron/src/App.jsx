@@ -2,7 +2,7 @@ import React,{useEffect,useMemo,useRef,useState} from 'react';
 import QRCode from 'qrcode';
 import {ArrowLeft,ArrowRight,RotateCw,X,Plus,Home,Lock,Shield,ShieldOff,Star,Menu,Search,Bookmark,History,Download,Settings,User,Volume2,VolumeX,Pin,Copy,Printer,Maximize,Code,BookOpen,Trash2,Folder,ChevronRight,ChevronDown,Globe,Clock,Trash,ExternalLink,RefreshCw,Info,List,PanelLeft,Sparkles,Wallet,Gift,KeyRound,CreditCard,MapPin,Globe2,Accessibility,RotateCcw,DownloadCloud,Upload,Check,Eye,EyeOff} from 'lucide-react';
 import {useStore,hostOf,favicon,ENGINES,NEWS,uid} from './store.js';
-import {isElectron,vero,registerGuest,guest,guestFind,guestStopFind,guestPrint,guestDevTools,guestReaderText,guestZoom} from './engine.js';
+import {isElectron,vero,registerGuest,guest,guestFind,guestStopFind,guestPrint,guestDevTools,guestReaderText,guestZoom,guestDownload,guestMediaScan,tabIdForWc,isDownloadableMedia,mediaQualityLabel} from './engine.js';
 import {VERO_LOGO} from './logo.js';
 import {analyticsEvent,setAnalyticsOn,signIn,signOut,signedInEmail} from './analytics.js';
 import {Minus,Square} from 'lucide-react';
@@ -461,7 +461,7 @@ export function AboutPage(){const s=useStore();const u=s.update||{state:'idle'};
  return(<Page title="About Vero">
  <div className="card bg-zinc-500/10 p-6 text-center">
   <img src={VERO_LOGO} alt="Vero" className="w-24 h-24 mx-auto mb-2"/><div className="text-xl font-extrabold">Vero</div>
-  <p className="text-sm opacity-65 mt-1">Version 1.0.2 · {isElectron?'Real Electron desktop browser':'Brave-inspired web shell (React + Vite)'}</p>
+  <p className="text-sm opacity-65 mt-1">Version 1.0.3 · {isElectron?'Real Electron desktop browser':'Brave-inspired web shell (React + Vite)'}</p>
   <p className="text-xs opacity-55 mt-1">Updates download and install inside Vero — no need to leave the browser.</p>
   {u.state==='ready'
     ?<button className="btn bg-[#FB542B] text-white mt-4" onClick={()=>isElectron&&vero.installUpdate()}>
@@ -476,7 +476,7 @@ export function AboutPage(){const s=useStore();const u=s.update||{state:'idle'};
 
 /* ---------------- Settings ---------------- */
 export function SettingsPage(){
- const s=useStore();const st=s.settings;const[section,setSection]=useState('Get started');const[q,setQ]=useState('');const[loginEmail,setLoginEmail]=useState(signedInEmail());const[loginPass,setLoginPass]=useState('');const[loginMsg,setLoginMsg]=useState('');
+ const s=useStore();const st=s.settings;const[section,setSection]=useState('Get started');const[q,setQ]=useState('');const[loginEmail,setLoginEmail]=useState(signedInEmail());const[loginPass,setLoginPass]=useState('');const[loginMsg,setLoginMsg]=useState('');const[proxyMsg,setProxyMsg]=useState('');const[proxyBusy,setProxyBusy]=useState(false);
  const set=p=>s.setSettings(p);
  const sections=['Get started','Appearance','Shields','Social media blocking','Privacy and security','Search engines','Extensions','Autofill','Languages','Downloads','Accessibility','System','Reset settings','Web3 / Wallet','Rewards','AI assistant','About'];
  const shown=sections.filter(x=>x.toLowerCase().includes(q.toLowerCase()));
@@ -546,6 +546,38 @@ export function SettingsPage(){
    <Row title="WebRTC IP handling"><Sel v={st.webrtc} onChange={v=>set({webrtc:v})}
      opts={[['default','Default'],['public','Public interface only'],['disable','Disable non-proxied UDP']]}/></Row>
    <Row title="Safe Browsing"><Toggle v={st.safeBrowsing} onChange={v=>set({safeBrowsing:v})} label="Safe Browsing"/></Row>
+   <h3 className="font-bold mt-6 mb-1">VPN / Proxy</h3>
+   <p className="text-xs opacity-60 pb-1">Use your own proxy server — Vero does not include free VPN servers.
+     Traffic (including private windows) goes through the proxy you enter here.
+     The password is stored in Vero's local settings file on this computer.</p>
+   <Row title="Use proxy" sub={st.proxy?.enabled?'On — traffic routes through your proxy':'Off — direct connection'}>
+     <Toggle v={!!st.proxy?.enabled} label="Use proxy" onChange={async v=>{
+       const px={...st.proxy,enabled:v};set({proxy:px});
+       if(isElectron){const r=await vero.applyProxy(px);
+         setProxyMsg(r.ok?(v?'Proxy on.':'Proxy off — direct connection.'):'⚠ '+r.error);}}}/></Row>
+   <Row title="Type"><Sel v={st.proxy?.type||'http'} onChange={v=>set({proxy:{...st.proxy,type:v}})}
+     opts={[['http','HTTP'],['https','HTTPS'],['socks5','SOCKS5'],['socks4','SOCKS4']]}/></Row>
+   <Row title="Host"><input className="input !w-56" placeholder="proxy.example.com" aria-label="Proxy host"
+     value={st.proxy?.host||''} onChange={e=>set({proxy:{...st.proxy,host:e.target.value.trim()}})}/></Row>
+   <Row title="Port"><input className="input !w-28" placeholder="8080" inputMode="numeric" aria-label="Proxy port"
+     value={st.proxy?.port||''} onChange={e=>set({proxy:{...st.proxy,port:e.target.value.replace(/[^0-9]/g,'')}})}/></Row>
+   <Row title="Username (if required)"><input className="input !w-56" autoComplete="off" aria-label="Proxy username"
+     value={st.proxy?.username||''} onChange={e=>set({proxy:{...st.proxy,username:e.target.value}})}/></Row>
+   <Row title="Password (if required)"><input className="input !w-56" type="password" autoComplete="off" aria-label="Proxy password"
+     value={st.proxy?.password||''} onChange={e=>set({proxy:{...st.proxy,password:e.target.value}})}/></Row>
+   <Row title="Bypass for" sub="Comma-separated hosts that skip the proxy">
+     <input className="input !w-56" aria-label="Proxy bypass" value={st.proxy?.bypass||''}
+       onChange={e=>set({proxy:{...st.proxy,bypass:e.target.value}})}/></Row>
+   <Row title="Test connection" sub="Shows your exit IP as websites see it">
+     <button className="btn bg-[#FB542B] text-white" disabled={proxyBusy} onClick={async()=>{
+       if(!isElectron){setProxyMsg('Proxy works in the installed Windows app.');return;}
+       setProxyBusy(true);setProxyMsg('Testing…');
+       try{const r=await vero.testProxy(st.proxy);
+         setProxyMsg(r.ok?('✓ Connected — exit IP: '+r.ip+(r.enabled?' (via your proxy)':' (direct, proxy off)'))
+                          :'⚠ '+r.error);}
+       catch(e){setProxyMsg('⚠ Test failed.');}
+       setProxyBusy(false);}}>{proxyBusy?'Testing…':'Test connection'}</button></Row>
+   {proxyMsg&&<p className="text-sm pb-2" role="status">{proxyMsg}</p>}
    <h3 className="font-bold mt-5 mb-1">Site permissions</h3>
    {Object.keys(st.permissions).map(k=><Row key={k} title={k[0].toUpperCase()+k.slice(1)}>
      <Sel v={st.permissions[k]} onChange={v=>set({permissions:{...st.permissions,[k]:v}})}
@@ -677,6 +709,37 @@ export function Sidebar(){
        <button className="btn bg-[#FB542B] text-white" aria-label="Send">➤</button></form></>}
    </div>}
   </div></aside>);
+}
+
+/* ---------------- Video download (direct media files only) ---------------- */
+export function VideoDownloadButton(){
+ const s=useStore();const tab=s.active();const[open,setOpen]=useState(false);
+ if(!isElectron||!tab||tab.url.startsWith('brave://'))return null;
+ const media=(s.mediaByTab[tab.id]||[]).filter(m=>isDownloadableMedia(m.url,tab.url));
+ if(!media.length||s.mediaDismissed[tab.id]===tab.url)return null;
+ const best=media[0];
+ const download=m=>{guestDownload(tab.id,m.url);setOpen(false);
+   s.set({hovered:'Downloading video… see Downloads (Ctrl+J)'});};
+ const fmt=m=>{const ext=(m.url.match(/\.(mp4|webm|mov|m4v|ogv|mkv|avi)/i)||[])[1]||'';
+   return [mediaQualityLabel(m),ext.toUpperCase(),hostOf(m.url)].filter(Boolean).join(' · ');};
+ return(<div className="absolute bottom-4 right-4 z-[68] flex flex-col items-end gap-2">
+  {open&&media.length>1&&<div className="card bg-[#1f2026] text-zinc-100 p-1.5 w-72 shadow-2xl fadein" role="menu" aria-label="Choose quality">
+   <div className="px-2.5 py-1.5 text-xs font-bold opacity-60">CHOOSE QUALITY</div>
+   {media.map(m=><button key={m.url} className="menuitem !text-zinc-100 hover:!bg-white/10" onClick={()=>download(m)}>
+     <Download size={14}/><span className="flex-1 text-left truncate">{fmt(m)}</span>
+     {(m.height||0)>=720&&<span className="text-[10px] font-bold bg-[#FB542B] rounded px-1.5 py-0.5">HD</span>}</button>)}
+  </div>}
+  <div className="flex items-center gap-1">
+   <button className="btn bg-[#FB542B] text-white shadow-2xl !rounded-full !px-4 !py-2.5 font-semibold"
+     aria-label="Download this video" title={fmt(best)}
+     onClick={()=>media.length>1?setOpen(!open):download(best)}>
+     <Download size={16}/> Download this video
+     {(best.height||0)>=720&&<span className="text-[10px] font-bold bg-white/25 rounded px-1.5 py-0.5">HD</span>}
+     {media.length>1&&<ChevronDown size={14}/>}</button>
+   <button className="iconbtn bg-[#1f2026]/80 text-white shadow-xl" aria-label="Dismiss video download"
+     onClick={()=>s.dismissMedia(tab.id,tab.url)}><X size={14}/></button>
+  </div>
+ </div>);
 }
 
 /* ---------------- Page view ---------------- */
@@ -812,6 +875,7 @@ export function PageView(){
         style={{transform:`scale(${tab.zoom/100})`,transformOrigin:'top left',width:`${10000/tab.zoom}%`,height:`${10000/tab.zoom}%`}}
         onLoad={()=>s.updateTab(tab.id,{loading:false})}
         onMouseOver={()=>s.set({hovered:tab.url})} onMouseOut={()=>s.set({hovered:''})}/>)}
+   {!internal&&!s.reader&&!tab.loadError&&<VideoDownloadButton/>}
   </div>
  </div>);
 }
@@ -832,16 +896,28 @@ export default function App(){
  useEffect(()=>{if(!isElectron)return;
    const offs=[vero.onBlocked(items=>useStore.getState().recordBlocked(items)),
      vero.onDownload(d=>useStore.getState().downloadEvent(d)),
+     vero.onMedia&&vero.onMedia(m=>{const st=useStore.getState();
+       const id=tabIdForWc(m.webContentsId)||st.active()?.id;
+       if(id&&isDownloadableMedia(m.url,m.pageUrl))st.setTabMedia(id,[m]);}),
      vero.onOpenTab(url=>useStore.getState().addTab(url)),
      vero.onUpdateStatus&&vero.onUpdateStatus(u=>useStore.getState().set({update:u}))];
    return()=>offs.forEach(f=>f&&f());
  },[]);
  useEffect(()=>{if(!isElectron)return;
+   const scan=async()=>{const st=useStore.getState();
+     const ids=new Set([st.active()?.id,st.split?.leftId,st.split?.rightId].filter(Boolean));
+     for(const id of ids){const t=st.tabs.find(x=>x.id===id);
+       if(!t||t.url.startsWith('brave://'))continue;
+       const found=await guestMediaScan(id);
+       if(found.length)useStore.getState().setTabMedia(id,found);}};
+   scan();const iv=setInterval(scan,2500);return()=>clearInterval(iv);
+ },[tab?.id,tab?.url,s.split]);
+ useEffect(()=>{if(!isElectron)return;
    vero.sendConfig({shieldsDefault:s.settings.shieldsDefault,shields:s.shields,social:s.settings.social,
      permissions:s.settings.permissions,downloadDir:s.settings.downloadDir,askDownload:s.settings.askDownload,
-     dnt:s.settings.dnt,gpc:s.settings.gpc});
+     dnt:s.settings.dnt,gpc:s.settings.gpc,proxy:s.settings.proxy});
  },[s.settings.shieldsDefault,s.shields,s.settings.social,s.settings.permissions,
-    s.settings.downloadDir,s.settings.askDownload,s.settings.dnt,s.settings.gpc]);
+    s.settings.downloadDir,s.settings.askDownload,s.settings.dnt,s.settings.gpc,s.settings.proxy]);
  const dark=s.settings.theme==='dark'||(s.settings.theme==='system'&&matchMedia('(prefers-color-scheme: dark)').matches);
  useEffect(()=>{document.documentElement.classList.toggle('dark',dark||s.privateMode);},[dark,s.privateMode]);
  useEffect(()=>{const h=e=>{const mod=e.ctrlKey||e.metaKey;const t=useStore.getState().active();const st=useStore.getState();
@@ -890,6 +966,9 @@ export default function App(){
       :(document.fullscreenElement?document.exitFullscreen():document.documentElement.requestFullscreen?.())},
   {label:'Add to reading list',icon:<BookOpen size={15}/>,fn:()=>s.set({readingList:[{title:tab.title,url:tab.url},...s.readingList],settings:{...s.settings,sidebar:true}})},
   {label:'Download this page',icon:<DownloadCloud size={15}/>,fn:()=>s.startDownload(hostOf(tab.url)+'.zip')},
+  ...((s.mediaByTab[tab.id]||[]).length&&isElectron
+    ?[{label:'Download video'+(((s.mediaByTab[tab.id][0].height||0)>=720)?' (HD)':''),
+       icon:<Download size={15}/>,fn:()=>guestDownload(tab.id,s.mediaByTab[tab.id][0].url)}]:[]),
   '-',
   {label:'Settings',icon:<Settings size={15}/>,fn:()=>nav('brave://settings')},
   {label:'Help / About',icon:<Info size={15}/>,fn:()=>nav('brave://about')},

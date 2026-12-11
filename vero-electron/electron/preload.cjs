@@ -17,6 +17,10 @@ contextBridge.exposeInMainWorld('vero', {
     return () => ipcRenderer.removeListener('vero:update-status', h); },
   downloadAction: (id, action, path) => ipcRenderer.send('vero:download-action', {id, action, path}),
   pickDownloadDir: () => ipcRenderer.invoke('vero:pick-download-dir'),
+  applyProxy: px => ipcRenderer.invoke('vero:proxy-apply', px),
+  testProxy: px => ipcRenderer.invoke('vero:proxy-test', px),
+  onMedia: cb => { const h = (e, d) => cb(d); ipcRenderer.on('vero:media', h);
+    return () => ipcRenderer.removeListener('vero:media', h); },
   openExternal: url => ipcRenderer.send('vero:open-external', url),
   onBlocked: cb => { const h = (e, items) => cb(items); ipcRenderer.on('vero:blocked', h);
     return () => ipcRenderer.removeListener('vero:blocked', h); },

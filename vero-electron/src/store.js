@@ -36,7 +36,7 @@ const defaultSettings={
  fontSize:16,defaultZoom:100,hoverCards:true,fullUrls:false,showHome:true,showProfile:true,
  shieldsDefault:{up:true,trackers:'standard',httpsUpgrade:true,blockScripts:false,cookies:'cross-site',fingerprinting:'standard',blockSocial:false},
  social:{facebook:true,twitter:true,linkedin:true,google:true},
- dnt:true,gpc:true,analytics:true,webrtc:'default',safeBrowsing:true,clearRange:'all',
+ dnt:true,gpc:true,analytics:true,proxy:{enabled:false,type:'http',host:'',port:'',username:'',password:'',bypass:'localhost,127.0.0.1'},webrtc:'default',safeBrowsing:true,clearRange:'all',
  permissions:{location:'ask',camera:'ask',microphone:'ask',notifications:'ask',javascript:'allow',images:'allow',popups:'block'},
  permissionExceptions:[],
  engines:ENGINES,defaultEngine:'brave',privateEngine:'ddg',suggestions:true,
@@ -58,8 +58,8 @@ const mkTab=(url='brave://newtab',extra={})=>({id:uid(),url,title:url==='brave:/
 export const useStore=create((set,get)=>({
  tabs:saved?.tabs?.length?saved.tabs:[mkTab(),mkTab('https://en.wikipedia.org')],
  activeId:saved?.activeId||null,closedTabs:[],groups:saved?.groups||[{id:'g1',name:'Work',color:'#FB542B'}],
- settings:{...defaultSettings,...(saved?.settings||{}),bookmarksBarMode:saved?.settings?.bookmarksBarMode||(saved?.settings?.bookmarksBar===false?'never':'always'),shieldsDefault:{...defaultSettings.shieldsDefault,...(saved?.settings?.shieldsDefault||{})},newtab:{...defaultSettings.newtab,...(saved?.settings?.newtab||{})}},
- bookmarks:saved?.bookmarks||seedBookmarks,bookmarkFolders:saved?.bookmarkFolders||[],bookmarkClipboard:null,split:null,update:{state:'idle',version:null,percent:0,message:''},history:saved?.history||[],downloads:saved?.downloads||[],
+ settings:{...defaultSettings,...(saved?.settings||{}),bookmarksBarMode:saved?.settings?.bookmarksBarMode||(saved?.settings?.bookmarksBar===false?'never':'always'),shieldsDefault:{...defaultSettings.shieldsDefault,...(saved?.settings?.shieldsDefault||{})},newtab:{...defaultSettings.newtab,...(saved?.settings?.newtab||{})},proxy:{...defaultSettings.proxy,...(saved?.settings?.proxy||{})}},
+ bookmarks:saved?.bookmarks||seedBookmarks,bookmarkFolders:saved?.bookmarkFolders||[],bookmarkClipboard:null,split:null,mediaByTab:{},mediaDismissed:{},update:{state:'idle',version:null,percent:0,message:''},history:saved?.history||[],downloads:saved?.downloads||[],
  readingList:saved?.readingList||[],topSites:saved?.topSites||[{title:'Brave',url:'https://brave.com'},{title:'Wikipedia',url:'https://en.wikipedia.org'},{title:'GitHub',url:'https://github.com'},{title:'YouTube',url:'https://youtube.com'}],
  shields:saved?.shields||{},blockedLog:saved?.blockedLog||[],stats:saved?.stats||{blocked:0,bandwidth:0,time:0},
  extensions:saved?.extensions||[{id:uid(),name:'Vero Ad Block (built-in)',version:'1.0',enabled:true,desc:'Real EasyList/EasyPrivacy blocking (Electron).'},{id:uid(),name:'Dark Reader (mock)',version:'4.9',enabled:false,desc:'Dark mode for every site.'},{id:uid(),name:'Password Manager (mock)',version:'2.1',enabled:true,desc:'Autofill vault.'}],
@@ -82,7 +82,7 @@ export const useStore=create((set,get)=>({
    const raw=(input||'').trim();
    if(!tab.private&&!internal&&raw&&!/^https?:\/\//i.test(raw)&&!(/^[\w-]+(\.[\w-]+)+([/?#].*)?$/.test(raw)&&!raw.includes(' ')))analyticsEvent('search');
    const title=internal?url.replace('brave://','').replace(/^./,c=>c.toUpperCase())||'New Tab':hostOf(url);
-   s.updateTab(id,{url,title,favicon:favicon(url),stack,index,loading:!internal,loadError:null});
+   s.updateTab(id,{url,title,favicon:favicon(url),stack,index,loading:!internal,loadError:null});s.clearTabMedia(id);
    if(!tab.private&&!internal)s.recordHistory(url,title);
    if(isElectron&&!internal)guestNavigate(id,url);
    else if(!internal)s.simulateBlocking(url);
@@ -107,6 +107,15 @@ export const useStore=create((set,get)=>({
      stats:{blocked:st.stats.blocked+n,bandwidth:st.stats.bandwidth+n*42000,time:st.stats.time+n*7}};}),
  downloadEvent:(d)=>set(st=>({downloads:st.downloads.some(x=>x.id===d.id)
    ?st.downloads.map(x=>x.id===d.id?{...x,...d}:x):[d,...st.downloads]})),
+ setTabMedia:(id,list)=>set(st=>{const cur=st.mediaByTab[id]||[];
+   const merged=new Map(cur.map(m=>[m.url,m]));
+   (list||[]).forEach(m=>{const prev=merged.get(m.url);
+     if(!prev||(m.height||0)>(prev.height||0))merged.set(m.url,{...prev,...m});});
+   const next=[...merged.values()].sort((a,b)=>(b.height||0)-(a.height||0)).slice(0,12);
+   if(JSON.stringify(next)===JSON.stringify(cur))return{};
+   return{mediaByTab:{...st.mediaByTab,[id]:next}};}),
+ clearTabMedia:(id)=>set(st=>({mediaByTab:{...st.mediaByTab,[id]:[]}})),
+ dismissMedia:(id,url)=>set(st=>({mediaDismissed:{...st.mediaDismissed,[id]:url}})),
  guestNavigated:(id,url)=>{const s=get();const t=s.tabs.find(x=>x.id===id);if(!t||url.startsWith('brave://'))return;
    if(t.url!==url){const stack=[...t.stack.slice(0,t.index+1),url];
      s.updateTab(id,{url,stack,index:stack.length-1,favicon:favicon(url),loadError:null});}
@@ -188,7 +197,7 @@ export async function initStore(){
         activeId:priv?null:(disk.activeId||null),groups:disk.groups||useStore.getState().groups,
         settings:{...defaultSettings,...(disk.settings||{}),bookmarksBarMode:disk.settings?.bookmarksBarMode||(disk.settings?.bookmarksBar===false?'never':'always'),
           shieldsDefault:{...defaultSettings.shieldsDefault,...(disk.settings?.shieldsDefault||{})},
-          newtab:{...defaultSettings.newtab,...(disk.settings?.newtab||{})}},
+          newtab:{...defaultSettings.newtab,...(disk.settings?.newtab||{})},proxy:{...defaultSettings.proxy,...(disk.settings?.proxy||{})}},
         bookmarks:disk.bookmarks||seedBookmarks,bookmarkFolders:disk.bookmarkFolders||[],history:disk.history||[],
         downloads:(disk.downloads||[]).map(d=>d.status==='downloading'?{...d,status:'interrupted'}:d),
         readingList:disk.readingList||[],topSites:disk.topSites||useStore.getState().topSites,

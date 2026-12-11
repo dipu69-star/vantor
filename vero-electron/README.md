@@ -52,6 +52,16 @@ in a Linux sandbox, where the unpacked Linux build was produced and smoke-tested
   upgrade, cookie blocking (cross-site / all) via `session.webRequest`,
   block-scripts, strict fingerprinting hosts, social-embed blocking,
   Do Not Track + Global Privacy Control headers, site-permission handler.
+- **Video download button** — pages with direct media files (MP4/WebM/MOV…)
+  get a floating "Download this video" button, with a quality picker
+  (HD labelled at 720p+) when several sources exist; downloads go through
+  the real download manager, including in private windows (unrecorded).
+  Streaming/DRM sites (YouTube, Netflix, …), HLS/DASH manifests and
+  blob/MSE players are never offered.
+- **VPN / Proxy** — Settings → Privacy and security: bring your own
+  HTTP/HTTPS/SOCKS5/SOCKS4 proxy (host/port/username/password, bypass list),
+  on/off toggle, and a Test connection button showing your exit IP.
+  No free/bundled servers. Applies to normal and private windows.
 - **Downloads are real** — Electron `will-download`: progress, pause/resume/
   cancel, save-location setting (or ask each time), filename de-duplication,
   Open file / Show in folder.
