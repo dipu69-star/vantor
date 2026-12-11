@@ -6,7 +6,7 @@
   "sizeBytes": 251689,
   "notes": "VANTOR's own search results screen: native result cards, knowledge card and related searches in VANTOR's design. Add a free Brave Search API key in Settings for full web/image/video/news results; without a key, DuckDuckGo instant answers + Wikipedia. Maps and other external categories open in a tab, marked with an arrow.",
   "force": false,
-  "pcVersion": "1.2.1",
+  "pcVersion": "1.3.0",
   "pcUrl": "https://github.com/dipu69-star/vantor/releases/download/v1.0.0-pc/VANTOR-Setup.exe",
-  "pcNotes": "New VANTOR eagle logo across the app icon, homepage, VANTOR Search, About and private window."
+  "pcNotes": "Search results now open in VANTOR's own UI \u2014 logo, editable search box, All/Images/Videos/News chips (Maps opens the engine page), result cards with favicon, site, snippet and thumbnail, knowledge card and related searches, in light, dark and private themes. Full results use the official Brave Search API with your own free key (Settings \u2192 Search \u2192 Brave Search API key, stored encrypted on this PC). Without a key you get a limited DuckDuckGo + Wikipedia answer, clearly labelled, with Add free key and Open in engine buttons. Private windows record nothing."
 }
