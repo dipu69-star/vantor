@@ -7,6 +7,8 @@ const {app, BrowserWindow, ipcMain, session, shell, dialog, Menu, net} = require
 const path = require('path');
 const fs = require('fs');
 const {ElectronBlocker, fromElectronDetails} = require('@ghostery/adblocker-electron');
+let autoUpdater = null;
+try { ({autoUpdater} = require('electron-updater')); } catch (e) { console.warn('[updater] unavailable', e.message); }
 
 const isDev = !!process.env.VERO_DEV_URL;
 if (process.env.VERO_USER_DATA) app.setPath('userData', process.env.VERO_USER_DATA);
@@ -213,7 +215,7 @@ function setupSession(sess, isPrivate) {
 const downloads = new Map();
 
 /* ---------------- windows ---------------- */
-function createWindow(privateMode = false) {
+function createWindow(privateMode = false, urls = []) {
   const win = new BrowserWindow({
     width: 1320, height: 860, minWidth: 760, minHeight: 520,
     frame: false, autoHideMenuBar: true,
@@ -235,6 +237,9 @@ function createWindow(privateMode = false) {
   if (isDev) win.loadURL(process.env.VERO_DEV_URL + (privateMode ? '?private=1' : ''));
   else win.loadFile(path.join(__dirname, '..', 'dist', 'index.html'),
     privateMode ? {query: {private: '1'}} : undefined);
+  const openUrls = (Array.isArray(urls) ? urls : [urls]).filter(u => /^https?:\/\//.test(u || ''));
+  if (openUrls.length) win.webContents.once('did-finish-load', () =>
+    setTimeout(() => openUrls.forEach(url => win.webContents.send('vero:open-tab', {url})), 600));
   return win;
 }
 
@@ -289,7 +294,10 @@ ipcMain.on('vero:window', (e, action) => {
   else if (action === 'close') win.close();
   else if (action === 'fullscreen') win.setFullScreen(!win.isFullScreen());
 });
-ipcMain.on('vero:new-window', (e, privateMode) => createWindow(!!privateMode));
+ipcMain.on('vero:new-window', (e, arg) => {
+  if (arg && typeof arg === 'object') createWindow(!!arg.privateMode, arg.urls || []);
+  else createWindow(!!arg);
+});
 ipcMain.on('vero:download-action', (e, {id, action, path: p}) => {
   const item = downloads.get(id);
   if (action === 'pause') item?.pause();
@@ -307,6 +315,71 @@ ipcMain.on('vero:open-external', (e, url) => {
   if (/^https?:\/\//.test(url)) shell.openExternal(url);
 });
 
+
+/* ---------------- in-app auto-update (electron-updater) ----------------
+   Feed = generic provider on the fixed vero-v1.0.0 GitHub release, which CI
+   republishes with Vero-Setup.exe + latest.yml + blockmap on every build.
+   (GitHub "latest release" provider would break: vantor's newest release is
+   often an Android one without latest.yml.) */
+const UPDATE_FEED = 'https://github.com/dipu69-star/vantor/releases/download/vero-v1.0.0';
+let updateState = {state: 'idle', version: null, percent: 0, message: ''};
+function sendUpdate(patch) {
+  updateState = {...updateState, ...patch};
+  broadcast('vero:update-status', updateState);
+  return updateState;
+}
+let updateChecking = false;
+async function checkForUpdates(manual = false) {
+  if (!autoUpdater) return sendUpdate({state: 'error', message: 'Updater unavailable in this build.'});
+  if (!app.isPackaged)
+    return sendUpdate({state: 'dev', message: 'Updates work in the installed app (dev build).'});
+  if (updateChecking) return updateState;
+  updateChecking = true;
+  sendUpdate({state: 'checking', percent: 0, message: 'Checking for updates…'});
+  try {
+    const r = await autoUpdater.checkForUpdates();
+    if (!r || !r.updateInfo || r.updateInfo.version === app.getVersion())
+      sendUpdate({state: 'uptodate', version: app.getVersion(), message: 'Vero is up to date.'});
+  } catch (e) {
+    console.warn('[updater] check failed:', e.message);
+    sendUpdate({state: 'error', message: 'Update check failed: ' + e.message});
+  } finally { updateChecking = false; }
+  return updateState;
+}
+function initUpdater() {
+  if (!autoUpdater) return;
+  try {
+    autoUpdater.setFeedURL({provider: 'generic', url: UPDATE_FEED});
+    autoUpdater.autoDownload = true;          // download inside the app
+    autoUpdater.autoInstallOnAppQuit = true;
+    autoUpdater.allowPrerelease = false;
+    autoUpdater.on('update-available', info =>
+      sendUpdate({state: 'downloading', version: info.version, percent: 0,
+        message: `Downloading Vero ${info.version}…`}));
+    autoUpdater.on('update-not-available', () =>
+      sendUpdate({state: 'uptodate', version: app.getVersion(), message: 'Vero is up to date.'}));
+    autoUpdater.on('download-progress', p =>
+      sendUpdate({state: 'downloading', percent: Math.round(p.percent || 0),
+        message: `Downloading update… ${Math.round(p.percent || 0)}%`}));
+    autoUpdater.on('update-downloaded', info =>
+      sendUpdate({state: 'ready', version: info.version, percent: 100,
+        message: `Vero ${info.version} is ready — restart to install.`}));
+    autoUpdater.on('error', e => {
+      console.warn('[updater]', e.message);
+      if (updateState.state !== 'ready')
+        sendUpdate({state: 'error', message: 'Update error: ' + e.message});
+    });
+  } catch (e) { console.warn('[updater] init failed', e.message); return; }
+  if (app.isPackaged && !process.env.VERO_SMOKE) {
+    setTimeout(() => checkForUpdates(false), 8000);                    // on start
+    setInterval(() => checkForUpdates(false), 6 * 3600 * 1000);       // every 6h
+  }
+}
+ipcMain.handle('vero:update-check', () => checkForUpdates(true));
+ipcMain.on('vero:update-install', () => {
+  if (autoUpdater && updateState.state === 'ready') autoUpdater.quitAndInstall(false, true);
+});
+
 /* ---------------- lifecycle ---------------- */
 app.whenReady().then(async () => {
   setupSession(session.defaultSession, false);
@@ -314,6 +387,7 @@ app.whenReady().then(async () => {
   setupSession(session.fromPartition('vero-shell-private'), true);
   const win = createWindow(false);
   initShields();
+  initUpdater();
   app.on('activate', () => { if (!windows.size) createWindow(false); });
   if (process.env.VERO_SMOKE) runSmoke(win);
 });
@@ -378,6 +452,11 @@ async function runSmoke(win) {
       });
       blocked = !!engine.match(req).match;
     }
+    const upd = await win.webContents.executeJavaScript(
+      `window.vero.checkForUpdates ? window.vero.checkForUpdates() : null`);
+    console.log('SMOKE updater', JSON.stringify(upd));
+    if (!upd || !['dev','idle','checking','uptodate','error'].includes(upd.state))
+      return fail('updater IPC');
     console.log('SMOKE shields', shieldsStatus, 'blocks-doubleclick=', blocked);
     if (!blocked) return fail('adblock engine did not match doubleclick');
     clearTimeout(timeout);

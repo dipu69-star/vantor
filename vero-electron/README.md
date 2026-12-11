@@ -101,6 +101,23 @@ through a custom-CA proxy, so live sites showed cert errors there and filter
 lists fell back to the bundled sample — on a normal machine the lists
 download from easylist.to on first run.
 
+## Bookmark menus, split view & in-app updates (1.0.2)
+
+- Right-click any bookmark or folder on the bookmarks bar (or in the
+  bookmarks manager) for the full Brave-style menu: open in new tab / new
+  window / split view / Private window, Edit, Cut/Copy/Paste, Delete,
+  Add page/folder, bookmarks manager, and **Show bookmark bar**
+  (Always / Only on new tab / Never). Folders support Open all (n) in tabs,
+  a new window, a Private window or a new tab group, plus Rename.
+- Split view shows two pages side by side; click a pane to focus it, use the
+  "Split view" pill to close it.
+- **Updates happen inside Vero**: it checks on start and every 6 hours,
+  downloads in the background with a progress bar (Settings → About, plus a
+  toast), then offers **Restart & install**. The update feed is the
+  `vero-v1.0.0` GitHub release (`latest.yml` + `Vero-Setup.exe`), republished
+  by CI on every build. Note: installs older than 1.0.2 have no updater, so
+  the first move to 1.0.2 is a manual download; after that it is automatic.
+
 ## Known limitations
 
 - Windows NSIS installer must be built on Windows (or with Wine); config is

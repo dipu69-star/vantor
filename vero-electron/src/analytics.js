@@ -5,7 +5,7 @@
 // Never URLs, titles or personal data. Toggle in Settings > Privacy.
 const PROJECT='kairox-782bb';
 const API_KEY='AIzaSyCQAwJQsERspchPavEyBE8CG9ASHF-cdcs';
-export const VERSION='1.0.1';
+export const VERSION='1.0.2';
 export function deviceId(){try{let id=localStorage.getItem('vero-device-id');
   if(!id){id=(crypto.randomUUID?crypto.randomUUID():'dev-'+Math.random().toString(36).slice(2)+Date.now().toString(36));
     localStorage.setItem('vero-device-id',id);}return id;}catch{return 'unknown-device';}}

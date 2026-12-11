@@ -1,6 +1,6 @@
 {
   "name": "vero-browser",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "private": true,
   "type": "module",
   "scripts": {
@@ -15,6 +15,7 @@
   },
   "dependencies": {
     "@ghostery/adblocker-electron": "^2.20.3",
+    "electron-updater": "^6.8.11",
     "lucide-react": "^0.469.0",
     "qrcode": "^1.5.4",
     "react": "^18.3.1",
@@ -77,6 +78,12 @@
       ],
       "category": "public.app-category.productivity",
       "icon": "build/icon.png"
-    }
+    },
+    "publish": [
+      {
+        "provider": "generic",
+        "url": "https://github.com/dipu69-star/vantor/releases/download/vero-v1.0.0"
+      }
+    ]
   }
 }

@@ -9,7 +9,12 @@ contextBridge.exposeInMainWorld('vero', {
   sendConfig: cfg => ipcRenderer.send('vero:config', cfg),
   shieldsStatus: () => ipcRenderer.invoke('vero:shields-status'),
   windowAction: action => ipcRenderer.send('vero:window', action),
-  newWindow: privateMode => ipcRenderer.send('vero:new-window', !!privateMode),
+  newWindow: (privateMode, urls) => ipcRenderer.send('vero:new-window',
+    {privateMode: !!privateMode, urls: Array.isArray(urls) ? urls : (urls ? [urls] : [])}),
+  checkForUpdates: () => ipcRenderer.invoke('vero:update-check'),
+  installUpdate: () => ipcRenderer.send('vero:update-install'),
+  onUpdateStatus: cb => { const h = (e, d) => cb(d); ipcRenderer.on('vero:update-status', h);
+    return () => ipcRenderer.removeListener('vero:update-status', h); },
   downloadAction: (id, action, path) => ipcRenderer.send('vero:download-action', {id, action, path}),
   pickDownloadDir: () => ipcRenderer.invoke('vero:pick-download-dir'),
   openExternal: url => ipcRenderer.send('vero:open-external', url),

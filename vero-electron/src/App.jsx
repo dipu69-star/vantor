@@ -11,10 +11,23 @@ const ACCENT='#FB542B';
 export function Modal({title,children,onClose}){return(<div className="fixed inset-0 z-[90] bg-black/45 flex items-center justify-center p-4" role="dialog" aria-label={title} onClick={onClose}>
  <div className="card bg-white dark:bg-[#24262e] text-zinc-900 dark:text-zinc-100 w-full max-w-md max-h-[86vh] overflow-auto p-5 fadein" onClick={e=>e.stopPropagation()}>
  <div className="flex items-center justify-between mb-3"><h2 className="font-bold">{title}</h2><button className="iconbtn" aria-label="Close" onClick={onClose}><X size={17}/></button></div>{children}</div></div>);}
-export function ContextMenu({x,y,items,onClose}){useEffect(()=>{const f=()=>onClose();window.addEventListener('click',f);return()=>window.removeEventListener('click',f);},[]);
- return(<div className="fixed z-[95] card bg-white dark:bg-[#2a2c35] text-zinc-900 dark:text-zinc-100 p-1.5 min-w-52 fadein" style={{left:Math.min(x,innerWidth-220),top:Math.min(y,innerHeight-items.length*36-16)}} role="menu">
- {items.map((it,i)=>it==='-'?<div key={i} className="h-px bg-zinc-500/20 my-1"/>:
-  <button key={i} className="menuitem" disabled={it.disabled} onClick={()=>{it.fn?.();onClose();}}>{it.icon}{it.label}{it.hint&&<span className="ml-auto text-xs opacity-50">{it.hint}</span>}</button>)}</div>);}
+export function ContextMenu({x,y,items,onClose}){const[sub,setSub]=useState(-1);
+ useEffect(()=>{const f=()=>onClose();window.addEventListener('click',f);return()=>window.removeEventListener('click',f);},[]);
+ const left=Math.min(x,innerWidth-240),flip=left>innerWidth-480;
+ return(<div className="fixed z-[95] card bg-[#1f2026] text-zinc-100 p-1.5 min-w-60 shadow-2xl fadein" style={{left,top:Math.max(4,Math.min(y,innerHeight-items.length*34-16))}} role="menu" onClick={e=>e.stopPropagation()}>
+ {items.map((it,i)=>it==='-'?<div key={i} className="h-px bg-white/12 my-1.5"/>:
+  <div key={i} className="relative" onMouseEnter={()=>setSub(it.submenu?i:-1)}>
+  <button className="menuitem !text-zinc-100 hover:!bg-white/10 disabled:opacity-35" disabled={it.disabled}
+    onClick={()=>{if(it.submenu)return;it.fn?.();onClose();}}>{it.icon}<span className="flex-1 text-left">{it.label}</span>
+    {it.hint&&<span className="text-xs opacity-50">{it.hint}</span>}
+    {it.submenu&&<ChevronRight size={14} className="opacity-60"/>}</button>
+  {it.submenu&&sub===i&&<div className={`absolute top-0 z-[96] card bg-[#1f2026] text-zinc-100 p-1.5 min-w-52 shadow-2xl ${flip?'right-full mr-1':'left-full ml-1'}`} role="menu">
+    {it.submenu.map((si,j)=>si==='-'?<div key={j} className="h-px bg-white/12 my-1.5"/>:
+     <button key={j} className="menuitem !text-zinc-100 hover:!bg-white/10 disabled:opacity-35" disabled={si.disabled}
+       onClick={()=>{si.fn?.();onClose();}}>{si.icon}<span className="flex-1 text-left">{si.label}</span>
+       {si.hint&&<span className="text-xs opacity-70">{si.hint}</span>}</button>)}
+   </div>}
+  </div>)}</div>);}
 const Toggle=({v,onChange,label})=>(<button role="switch" aria-checked={v} aria-label={label} onClick={()=>onChange(!v)}
  className={`w-11 h-6 rounded-full flex-none transition ${v?'bg-[#FB542B]':'bg-zinc-400/50'}`}><span className={`block w-5 h-5 bg-white rounded-full shadow transition ${v?'translate-x-[22px]':'translate-x-0.5'}`}/></button>);
 const Row=({title,sub,children})=>(<div className="flex items-center gap-3 py-3 border-b border-zinc-500/10"><div className="flex-1 min-w-0"><div className="text-sm font-medium">{title}</div>{sub&&<div className="text-xs opacity-60">{sub}</div>}</div>{children}</div>);
@@ -166,22 +179,114 @@ export function Toolbar({onMenu}){
   {shields&&<ShieldsPanel onClose={()=>setShields(false)}/>}
  </div>);
 }
+/* ---- bookmark context menus (Brave-style, see Md's screenshots) ---- */
+const barModeSubmenu=s=>({label:'Show bookmark bar',submenu:[
+ ['always','Always'],['newtab','Only on new tab'],['never','Never']].map(([mode,label])=>(
+  {label,hint:s.settings.bookmarksBarMode===mode?'✓':'',fn:()=>s.setBookmarksBarMode(mode)}))});
+const addPage=(s,folder)=>{const title=prompt('Name');if(!title)return;
+ const url=prompt('URL','https://');if(!url)return;
+ s.set({bookmarks:[...s.bookmarks,{id:uid(),title,url,folder:folder||''}]});
+ if(folder)s.addBookmarkFolder(folder);};
+const addFolder=s=>{const name=prompt('Folder name');if(name)s.addBookmarkFolder(name);};
+const openInWindow=(urls,priv)=>{if(isElectron)vero.newWindow(priv,urls);
+ else urls.forEach(u=>window.open(u,'_blank'));};
+export function bookmarkMenuItems(s,b){
+ const clip=s.bookmarkClipboard;
+ return [
+  {label:'Open in new tab',fn:()=>s.addTab(b.url)},
+  {label:'Open in new window',fn:()=>openInWindow([b.url],false)},
+  {label:'Open in split view',fn:()=>s.openSplit(b.url)},
+  {label:'Open in Private window',fn:()=>{if(isElectron)openInWindow([b.url],true);
+     else s.addTab(b.url,{private:true});}},
+  '-',
+  {label:'Edit…',fn:()=>{const title=prompt('Name',b.title);if(title===null)return;
+     const url=prompt('URL',b.url);if(!url)return;const folder=prompt('Folder',b.folder||'')||'';
+     s.set({bookmarks:s.bookmarks.map(x=>x.id===b.id?{...x,title,url,folder}:x)});
+     if(folder)s.addBookmarkFolder(folder);}},
+  '-',
+  {label:'Cut',fn:()=>s.copyBookmark(b,'cut')},
+  {label:'Copy',fn:()=>s.copyBookmark(b,'copy')},
+  {label:'Paste',disabled:!clip,fn:()=>s.pasteBookmarks(b.folder||'')},
+  '-',
+  {label:'Delete',fn:()=>s.set({bookmarks:s.bookmarks.filter(x=>x.id!==b.id)})},
+  '-',
+  {label:'Add page…',fn:()=>addPage(s,b.folder||'')},
+  {label:'Add folder…',fn:()=>addFolder(s)},
+  '-',
+  {label:'Open bookmarks manager',fn:()=>s.navigate(s.active().id,'brave://bookmarks')},
+  barModeSubmenu(s),
+ ];}
+export function folderMenuItems(s,name){
+ const items=s.bookmarks.filter(b=>b.folder===name);const n=items.length;
+ const clip=s.bookmarkClipboard;
+ const openAll=priv=>{if(!n)return;
+   if(priv&&!isElectron){items.forEach(b=>s.addTab(b.url,{private:true}));return;}
+   items.forEach(b=>s.addTab(b.url));};
+ return [
+  {label:`Open all (${n})`,disabled:!n,fn:()=>openAll(false)},
+  {label:`Open all (${n}) in new window`,disabled:!n,fn:()=>openInWindow(items.map(b=>b.url),false)},
+  {label:`Open all (${n}) in Private window`,disabled:!n,fn:()=>isElectron?openInWindow(items.map(b=>b.url),true):openAll(true)},
+  {label:`Open all (${n}) in new tab group`,disabled:!n,fn:()=>{
+     const g={id:uid(),name,color:['#FB542B','#3b82f6','#22c55e','#a855f7'][s.groups.length%4]};
+     s.set({groups:[...s.groups,g]});
+     items.forEach(b=>{const t=s.addTab(b.url);s.updateTab(t.id,{groupId:g.id});});}},
+  '-',
+  {label:'Rename…',fn:()=>{const nn=prompt('Folder name',name);if(nn)s.renameBookmarkFolder(name,nn);}},
+  '-',
+  {label:'Cut',fn:()=>s.copyBookmarkFolder(name,'cut')},
+  {label:'Copy',fn:()=>s.copyBookmarkFolder(name,'copy')},
+  {label:'Paste',disabled:!clip,fn:()=>s.pasteBookmarks(name)},
+  '-',
+  {label:'Delete',fn:()=>{if(confirm(`Delete folder “${name}” and its ${n} bookmark(s)?`))s.deleteBookmarkFolder(name);}},
+  '-',
+  {label:'Add page…',fn:()=>addPage(s,name)},
+  {label:'Add folder…',fn:()=>addFolder(s)},
+  '-',
+  {label:'Open bookmarks manager',fn:()=>s.navigate(s.active().id,'brave://bookmarks')},
+  barModeSubmenu(s),
+ ];}
 export function BookmarksBar(){
  const s=useStore();const tab=s.active();const drag=useRef(null);
- if(!s.settings.bookmarksBar)return null;
- const folders=[...new Set(s.bookmarks.map(b=>b.folder).filter(Boolean))];
+ const[ctx,setCtx]=useState(null);const[openFolder,setOpenFolder]=useState(null);
+ const mode=s.settings.bookmarksBarMode||'always';
+ if(mode==='never'||(mode==='newtab'&&tab.url!=='brave://newtab'))return null;
+ const folders=s.allFolders();
  const item=b=>(<button key={b.id} draggable onDragStart={()=>drag.current=b.id}
    onDragOver={e=>e.preventDefault()}
    onDrop={()=>{const from=s.bookmarks.findIndex(x=>x.id===drag.current),to=s.bookmarks.findIndex(x=>x.id===b.id);
      if(from<0)return;const arr=[...s.bookmarks];const[m]=arr.splice(from,1);arr.splice(to,0,m);s.set({bookmarks:arr});}}
-   className="btn !py-1 !px-2 max-w-40" title={b.url} onClick={()=>s.navigate(tab.id,b.url)}
-   onContextMenu={e=>{e.preventDefault();if(confirm(`Delete bookmark “${b.title}”?`))s.set({bookmarks:s.bookmarks.filter(x=>x.id!==b.id)});}}>
+   className="btn !py-1 !px-2 max-w-40 flex-none" title={b.url}
+   onClick={()=>{s.navigate(tab.id,b.url);setOpenFolder(null);}}
+   onContextMenu={e=>{e.preventDefault();setCtx({x:e.clientX,y:e.clientY,items:bookmarkMenuItems(s,b)});}}>
    <img src={favicon(b.url)} alt="" className="w-3.5 h-3.5"/><span className="truncate">{b.title}</span></button>);
- return(<div className="flex items-center gap-1 px-3 pb-1.5 overflow-x-auto flex-none text-sm" aria-label="Bookmarks bar">
-  {folders.map(f=><span key={f} className="flex items-center gap-1"><span className="flex items-center gap-1 text-xs font-semibold opacity-60 px-1"><Folder size={13}/>{f}</span>
-   {s.bookmarks.filter(b=>b.folder===f).map(item)}</span>)}
+ return(<div className="relative flex items-center gap-1 px-3 pb-1.5 flex-none text-sm" aria-label="Bookmarks bar"
+   onContextMenu={e=>{if(e.target===e.currentTarget){e.preventDefault();
+     setCtx({x:e.clientX,y:e.clientY,items:[
+       {label:'Add page…',fn:()=>addPage(s,'')},{label:'Add folder…',fn:()=>addFolder(s)},
+       {label:'Paste',disabled:!s.bookmarkClipboard,fn:()=>s.pasteBookmarks('')},'-',
+       {label:'Open bookmarks manager',fn:()=>s.navigate(tab.id,'brave://bookmarks')},
+       barModeSubmenu(s)]});}}}>
+  <div className="flex items-center gap-1 overflow-x-auto min-w-0">
+  {folders.map(f=>(<span key={f} className="flex-none">
+   <button className="btn !py-1 !px-2" title={f}
+     onClick={()=>setOpenFolder(openFolder===f?null:f)}
+     onContextMenu={e=>{e.preventDefault();setCtx({x:e.clientX,y:e.clientY,items:folderMenuItems(s,f)});}}>
+     <Folder size={14} className="opacity-70"/><span className="truncate max-w-32">{f}</span>
+     <ChevronDown size={12} className="opacity-50"/></button>
+  </span>))}
   {s.bookmarks.filter(b=>!b.folder).map(item)}
-  <button className="btn !py-1 text-xs opacity-60" onClick={()=>s.navigate(tab.id,'brave://bookmarks')}>All bookmarks</button>
+  <button className="btn !py-1 text-xs opacity-60 flex-none" onClick={()=>s.navigate(tab.id,'brave://bookmarks')}>All bookmarks</button>
+  </div>
+  {openFolder&&<div className="absolute left-3 top-full z-[85] card bg-white dark:bg-[#2a2c35] text-zinc-900 dark:text-zinc-100 p-1.5 w-72 max-h-[70vh] overflow-auto fadein" role="menu" aria-label={openFolder}>
+   {s.bookmarks.filter(b=>b.folder===openFolder).length
+     ?s.bookmarks.filter(b=>b.folder===openFolder).map(b=>
+       <button key={b.id} className="menuitem" title={b.url}
+         onClick={()=>{s.navigate(tab.id,b.url);setOpenFolder(null);}}
+         onContextMenu={e=>{e.preventDefault();setCtx({x:e.clientX,y:e.clientY,items:bookmarkMenuItems(s,b)});}}>
+         <img src={favicon(b.url)} alt="" className="w-4 h-4 flex-none"/><span className="truncate">{b.title}</span></button>)
+     :<p className="text-xs opacity-55 p-2">Empty folder — right-click it to add a page.</p>}
+  </div>}
+  {ctx&&<ContextMenu x={ctx.x} y={ctx.y} items={ctx.items} onClose={()=>setCtx(null)}/>}
  </div>);
 }
 
@@ -285,16 +390,21 @@ export function HistoryPage(){const s=useStore();const tab=s.active();const[q,se
     <button className="iconbtn" aria-label="Delete history item" onClick={()=>s.set({history:s.history.filter(x=>x.id!==h.id)})}><Trash2 size={15}/></button>
    </div>)}</div>)}
  </Page>);}
-export function BookmarksPage(){const s=useStore();const tab=s.active();const[q,setQ]=useState('');const drag=useRef(null);
+export function BookmarksPage(){const s=useStore();const tab=s.active();const[q,setQ]=useState('');const drag=useRef(null);const[ctx,setCtx]=useState(null);
  const items=s.bookmarks.filter(b=>(b.title+' '+b.url+' '+b.folder).toLowerCase().includes(q.toLowerCase()));
  return(<Page title="Bookmarks">
   <div className="flex gap-2 mb-4"><input className="input" placeholder="Search bookmarks" aria-label="Search bookmarks" value={q} onChange={e=>setQ(e.target.value)}/>
    <button className="btn bg-[#FB542B] text-white flex-none" onClick={()=>{const title=prompt('Name');if(!title)return;const url=prompt('URL','https://');if(!url)return;
      const folder=prompt('Folder (optional)','')||'';s.set({bookmarks:[...s.bookmarks,{id:uid(),title,url,folder}]});}}>Add bookmark</button></div>
+  {!q&&s.allFolders().map(f=><div key={'f-'+f} className="flex items-center gap-3 py-2.5 border-b border-zinc-500/10"
+    onContextMenu={e=>{e.preventDefault();setCtx({x:e.clientX,y:e.clientY,items:folderMenuItems(s,f)});}}>
+   <Folder size={16} className="opacity-70"/><span className="flex-1 text-sm font-semibold">{f}</span>
+   <span className="text-xs opacity-50">{s.bookmarks.filter(b=>b.folder===f).length} bookmark(s) · right-click for options</span></div>)}
   {items.map(b=><div key={b.id} draggable onDragStart={()=>drag.current=b.id} onDragOver={e=>e.preventDefault()}
     onDrop={()=>{const from=s.bookmarks.findIndex(x=>x.id===drag.current),to=s.bookmarks.findIndex(x=>x.id===b.id);
       if(from<0)return;const arr=[...s.bookmarks];const[m]=arr.splice(from,1);arr.splice(to,0,m);s.set({bookmarks:arr});}}
-    className="flex items-center gap-3 py-2.5 border-b border-zinc-500/10">
+    className="flex items-center gap-3 py-2.5 border-b border-zinc-500/10"
+    onContextMenu={e=>{e.preventDefault();setCtx({x:e.clientX,y:e.clientY,items:bookmarkMenuItems(s,b)});}}>
    <img src={favicon(b.url)} alt="" className="w-4 h-4"/>
    <button className="flex-1 text-left min-w-0" onClick={()=>s.navigate(tab.id,b.url)}>
     <span className="block truncate text-sm font-medium">{b.title}</span><span className="block truncate text-xs opacity-55">{b.url}</span></button>
@@ -305,6 +415,7 @@ export function BookmarksPage(){const s=useStore();const tab=s.active();const[q,
    <button className="iconbtn" aria-label="Delete bookmark" onClick={()=>s.set({bookmarks:s.bookmarks.filter(x=>x.id!==b.id)})}><Trash2 size={15}/></button>
   </div>)}
   {!items.length&&<p className="opacity-60 text-sm">No bookmarks match.</p>}
+  {ctx&&<ContextMenu x={ctx.x} y={ctx.y} items={ctx.items} onClose={()=>setCtx(null)}/>}
  </Page>);}
 export function DownloadsPage(){const s=useStore();
  const fmt=n=>n?(n/1e6).toFixed(1)+' MB':'—';
@@ -342,12 +453,25 @@ export function ShieldsPage(){const s=useStore();
    <Shield size={15} className="text-[#FB542B] mt-0.5"/><span className="flex-1 truncate">{x.domain}</span>
    <span className="opacity-50 text-xs">{x.type} on {x.host}</span></div>)}
  </Page>);}
-export function AboutPage(){const[checking,setChecking]=useState('');return(<Page title="About Vero">
+export function AboutPage(){const s=useStore();const u=s.update||{state:'idle'};
+ const check=async()=>{if(!isElectron){s.set({update:{state:'dev',message:'Updates work in the installed Windows app.'}});return;}
+   s.set({update:{...u,state:'checking',message:'Checking for updates…'}});
+   try{const r=await vero.checkForUpdates();if(r)s.set({update:r});}catch(e){
+     s.set({update:{state:'error',message:'Update check failed.'}});}};
+ return(<Page title="About Vero">
  <div className="card bg-zinc-500/10 p-6 text-center">
   <img src={VERO_LOGO} alt="Vero" className="w-24 h-24 mx-auto mb-2"/><div className="text-xl font-extrabold">Vero</div>
-  <p className="text-sm opacity-65 mt-1">Version 1.0.1 · {isElectron?'Real Electron desktop browser':'Brave-inspired web shell (React + Vite)'}</p>
-  <button className="btn bg-[#FB542B] text-white mt-4" onClick={()=>{setChecking('Checking…');setTimeout(()=>setChecking('Vero is up to date.'),900);}}>Check for updates</button>
-  {checking&&<p className="text-sm mt-3">{checking}</p>}
+  <p className="text-sm opacity-65 mt-1">Version 1.0.2 · {isElectron?'Real Electron desktop browser':'Brave-inspired web shell (React + Vite)'}</p>
+  <p className="text-xs opacity-55 mt-1">Updates download and install inside Vero — no need to leave the browser.</p>
+  {u.state==='ready'
+    ?<button className="btn bg-[#FB542B] text-white mt-4" onClick={()=>isElectron&&vero.installUpdate()}>
+       <RefreshCw size={15}/> Restart &amp; install{u.version?' '+u.version:''}</button>
+    :<button className="btn bg-[#FB542B] text-white mt-4" disabled={u.state==='checking'||u.state==='downloading'} onClick={check}>
+       {u.state==='checking'?'Checking…':u.state==='downloading'?`Downloading… ${u.percent||0}%`:'Check for updates'}</button>}
+  {u.state==='downloading'&&<div className="h-2 rounded-full bg-zinc-500/20 mt-4 overflow-hidden" role="progressbar"
+     aria-valuenow={u.percent||0} aria-valuemin="0" aria-valuemax="100">
+     <div className="h-full bg-[#FB542B] transition-all" style={{width:(u.percent||0)+'%'}}/></div>}
+  {u.message&&<p className="text-sm mt-3">{u.message}</p>}
  </div></Page>);}
 
 /* ---------------- Settings ---------------- */
@@ -391,7 +515,8 @@ export function SettingsPage(){
    <Row title="Export bookmarks"><button className="btn bg-zinc-500/12" onClick={exportBookmarks}><Download size={14}/> Export</button></Row></>);
   case 'Appearance':return(<>
    <Row title="Theme"><Sel v={st.theme} onChange={v=>set({theme:v})} opts={[['light','Light'],['dark','Dark'],['system','System']]}/></Row>
-   <Row title="Bookmarks bar"><Toggle v={st.bookmarksBar} onChange={v=>set({bookmarksBar:v})} label="Bookmarks bar"/></Row>
+   <Row title="Show bookmark bar"><Sel v={st.bookmarksBarMode||'always'} onChange={v=>s.setBookmarksBarMode(v)}
+     opts={[['always','Always'],['newtab','Only on new tab'],['never','Never']]}/></Row>
    <Row title="Vertical tabs"><Toggle v={st.verticalTabs} onChange={v=>set({verticalTabs:v})} label="Vertical tabs"/></Row>
    <Row title="Sidebar"><Toggle v={st.sidebar} onChange={v=>set({sidebar:v})} label="Sidebar"/></Row>
    <Row title="Home button"><Toggle v={st.showHome} onChange={v=>set({showHome:v})} label="Home button"/></Row>
@@ -571,7 +696,7 @@ function ErrorPage({tab}){
 }
 
 /* Real Electron guest for one tab; stays mounted so tab state survives switching. */
-function GuestView({tab,active}){
+function GuestView({tab,active,style}){
  const ref=useRef(null);const initialSrc=useRef(tab.url);
  useEffect(()=>{
   const el=ref.current; if(!el)return;
@@ -598,8 +723,9 @@ function GuestView({tab,active}){
   return()=>{Object.entries(ev).forEach(([k,f])=>el.removeEventListener(k,f));registerGuest(tab.id,null);};
  },[tab.id]);
  return(<webview ref={ref} src={initialSrc.current} partition={tab.private?'vero-private':'persist:vero'}
-   allowpopups="true" className="absolute inset-0 w-full h-full bg-white"
-   style={{visibility:active?'visible':'hidden'}}/>);
+   allowpopups="true" className="absolute top-0 h-full bg-white"
+   onFocus={()=>useStore.getState().set({activeId:tab.id})}
+   style={{visibility:active?'visible':'hidden',left:0,width:'100%',...style}}/>);
 }
 
 export function PageView(){
@@ -630,6 +756,9 @@ export function PageView(){
    <button className="btn bg-[#FB542B] text-white mt-6" onClick={()=>s.set({reader:false,readerText:null})}>Exit reader mode</button></article></div>);
  else if(tab.loadError)body=<ErrorPage tab={tab}/>;
  const showGuests=isElectron&&!internal&&!s.reader&&!tab.loadError;
+ const split=s.split&&s.tabs.some(t=>t.id===s.split.leftId)&&s.tabs.some(t=>t.id===s.split.rightId)
+   &&s.split.leftId!==s.split.rightId?s.split:null;
+ const splitSide=id=>!split?null:id===split.leftId?'left':id===split.rightId?'right':null;
  return(<div className="relative flex-1 min-h-0 flex flex-col">
   {s.findOpen&&<div className="absolute top-2 right-3 z-[60] card bg-white dark:bg-[#2a2c35] flex items-center gap-1 p-1.5 fadein">
    <input autoFocus className="input !w-48" placeholder="Find in page" aria-label="Find in page" value={find}
@@ -653,9 +782,30 @@ export function PageView(){
   <div className="relative flex-1 min-h-0">
    {tab.loading&&!internal&&<div className="absolute top-0 left-0 right-0 h-0.5 z-10 overflow-hidden"><div className="h-full w-1/3 bg-[#FB542B] animate-pulse"/></div>}
    {isElectron
-     ?<>{s.tabs.filter(t=>!t.url.startsWith('brave://')).map(t=>
-         <GuestView key={t.id} tab={t} active={showGuests&&t.id===tab.id}/>)}
-       {body&&<div className="absolute inset-0">{body}</div>}</>
+     ?<>{s.tabs.filter(t=>!t.url.startsWith('brave://')).map(t=>{const side=splitSide(t.id);
+         return(<GuestView key={t.id} tab={t}
+           active={side?true:(showGuests&&t.id===tab.id)}
+           style={side?{left:side==='left'?'0':'50%',width:'50%',
+             boxShadow:side==='right'?'inset 2px 0 0 rgb(127 127 127/.35)':'none',
+             outline:t.id===tab.id?'2px solid #FB542B':'none',outlineOffset:'-2px'}:undefined}/>);})}
+       {body&&<div className="absolute top-0 h-full overflow-hidden"
+         style={split?{left:splitSide(tab.id)==='left'?'0':'50%',width:'50%'}:{left:0,width:'100%'}}>{body}</div>}
+       {split&&<button className="absolute top-2 left-1/2 -translate-x-1/2 z-[65] btn !py-1 !px-2.5 text-xs bg-[#1f2026] text-white shadow-xl"
+         aria-label="Close split view" title="Close split view"
+         onClick={()=>s.closeSplit()}><X size={13}/> Split view</button>}</>
+     :split?(<div className="flex h-full">
+        {[split.leftId,split.rightId].map(id=>{const t=s.tabs.find(x=>x.id===id);if(!t)return null;
+         return(<div key={id} className="relative w-1/2 h-full overflow-hidden border-l border-zinc-500/30 first:border-l-0"
+           onMouseDown={()=>s.set({activeId:id})}>
+          {t.url.startsWith('brave://')
+            ?<div className="h-full flex items-center justify-center text-sm opacity-60 p-4 text-center">{t.title}<br/>{t.url}</div>
+            :<iframe title={t.title} src={t.url}
+              sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-downloads"
+              className="w-full h-full border-0 bg-white"
+              onLoad={()=>s.updateTab(t.id,{loading:false})}/>}</div>);})}
+        <button className="absolute top-2 left-1/2 -translate-x-1/2 z-[65] btn !py-1 !px-2.5 text-xs bg-[#1f2026] text-white shadow-xl"
+          aria-label="Close split view" onClick={()=>s.closeSplit()}><X size={13}/> Split view</button>
+       </div>)
      :body||(<iframe key={tab.id+tab.url} ref={frameRef} title={tab.title} src={tab.url}
         sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-downloads"
         className="w-full h-full border-0 bg-white"
@@ -682,7 +832,8 @@ export default function App(){
  useEffect(()=>{if(!isElectron)return;
    const offs=[vero.onBlocked(items=>useStore.getState().recordBlocked(items)),
      vero.onDownload(d=>useStore.getState().downloadEvent(d)),
-     vero.onOpenTab(url=>useStore.getState().addTab(url))];
+     vero.onOpenTab(url=>useStore.getState().addTab(url)),
+     vero.onUpdateStatus&&vero.onUpdateStatus(u=>useStore.getState().set({update:u}))];
    return()=>offs.forEach(f=>f&&f());
  },[]);
  useEffect(()=>{if(!isElectron)return;
@@ -770,6 +921,20 @@ export default function App(){
     </div>
    </div>
   </div>
+  {(s.update?.state==='ready'||s.update?.state==='downloading')&&
+   <div className="fixed bottom-9 right-4 z-[99] card bg-[#1f2026] text-white px-4 py-3 flex items-center gap-3 shadow-2xl fadein max-w-sm" role="status">
+    <RefreshCw size={17} className={`text-[#FB542B] flex-none ${s.update.state==='downloading'?'spin':''}`}/>
+    <div className="text-sm flex-1">{s.update.state==='ready'
+      ?<>Vero {s.update.version} is ready.</>
+      :<>Downloading update… {s.update.percent||0}%</>}
+     {s.update.state==='downloading'&&<div className="h-1.5 rounded-full bg-white/15 mt-1.5 overflow-hidden">
+       <div className="h-full bg-[#FB542B] transition-all" style={{width:(s.update.percent||0)+'%'}}/></div>}
+    </div>
+    {s.update.state==='ready'&&<button className="btn bg-[#FB542B] text-white flex-none"
+      onClick={()=>isElectron&&vero.installUpdate()}>Restart &amp; install</button>}
+    <button className="iconbtn flex-none" aria-label="Dismiss update notice"
+      onClick={()=>s.set({update:{...s.update,state:'idle'}})}><X size={15}/></button>
+   </div>}
   <div className={`flex-none h-6 px-3 flex items-center gap-3 text-[11px] ${s.privateMode?'bg-purple-950 text-purple-200':dark?'bg-[#171922] text-zinc-400':'bg-[#e4e7ee] text-zinc-600'}`} aria-label="Status bar">
    <span className="truncate flex-1">{s.hovered||(s.privateMode?'Private window — history is off':'Ready')}</span>
    <span>{s.stats.blocked.toLocaleString()} blocked</span><span>{tab.zoom}%</span>

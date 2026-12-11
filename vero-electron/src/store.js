@@ -32,7 +32,7 @@ export function resolveInput(input,settings){
   return def.url.replace('%s',encodeURIComponent(t));
 }
 const defaultSettings={
- profileName:'Vero User',avatar:'🦁',theme:'system',accent:'#FB542B',bookmarksBar:true,verticalTabs:false,sidebar:false,
+ profileName:'Vero User',avatar:'🦁',theme:'system',accent:'#FB542B',bookmarksBar:true,bookmarksBarMode:'always',verticalTabs:false,sidebar:false,
  fontSize:16,defaultZoom:100,hoverCards:true,fullUrls:false,showHome:true,showProfile:true,
  shieldsDefault:{up:true,trackers:'standard',httpsUpgrade:true,blockScripts:false,cookies:'cross-site',fingerprinting:'standard',blockSocial:false},
  social:{facebook:true,twitter:true,linkedin:true,google:true},
@@ -58,8 +58,8 @@ const mkTab=(url='brave://newtab',extra={})=>({id:uid(),url,title:url==='brave:/
 export const useStore=create((set,get)=>({
  tabs:saved?.tabs?.length?saved.tabs:[mkTab(),mkTab('https://en.wikipedia.org')],
  activeId:saved?.activeId||null,closedTabs:[],groups:saved?.groups||[{id:'g1',name:'Work',color:'#FB542B'}],
- settings:{...defaultSettings,...(saved?.settings||{}),shieldsDefault:{...defaultSettings.shieldsDefault,...(saved?.settings?.shieldsDefault||{})},newtab:{...defaultSettings.newtab,...(saved?.settings?.newtab||{})}},
- bookmarks:saved?.bookmarks||seedBookmarks,history:saved?.history||[],downloads:saved?.downloads||[],
+ settings:{...defaultSettings,...(saved?.settings||{}),bookmarksBarMode:saved?.settings?.bookmarksBarMode||(saved?.settings?.bookmarksBar===false?'never':'always'),shieldsDefault:{...defaultSettings.shieldsDefault,...(saved?.settings?.shieldsDefault||{})},newtab:{...defaultSettings.newtab,...(saved?.settings?.newtab||{})}},
+ bookmarks:saved?.bookmarks||seedBookmarks,bookmarkFolders:saved?.bookmarkFolders||[],bookmarkClipboard:null,split:null,update:{state:'idle',version:null,percent:0,message:''},history:saved?.history||[],downloads:saved?.downloads||[],
  readingList:saved?.readingList||[],topSites:saved?.topSites||[{title:'Brave',url:'https://brave.com'},{title:'Wikipedia',url:'https://en.wikipedia.org'},{title:'GitHub',url:'https://github.com'},{title:'YouTube',url:'https://youtube.com'}],
  shields:saved?.shields||{},blockedLog:saved?.blockedLog||[],stats:saved?.stats||{blocked:0,bandwidth:0,time:0},
  extensions:saved?.extensions||[{id:uid(),name:'Vero Ad Block (built-in)',version:'1.0',enabled:true,desc:'Real EasyList/EasyPrivacy blocking (Electron).'},{id:uid(),name:'Dark Reader (mock)',version:'4.9',enabled:false,desc:'Dark mode for every site.'},{id:uid(),name:'Password Manager (mock)',version:'2.1',enabled:true,desc:'Autofill vault.'}],
@@ -72,7 +72,7 @@ export const useStore=create((set,get)=>({
  addTab:(url='brave://newtab',extra={})=>{const t=mkTab(url,{private:get().privateMode,...extra});set(s=>({tabs:[...s.tabs,t],activeId:t.id}));if(!t.private)analyticsEvent('tab_open');return t;},
  closeTab:(id)=>set(s=>{const t=s.tabs.find(x=>x.id===id);let tabs=s.tabs.filter(x=>x.id!==id);
    if(!tabs.length)tabs=[mkTab()];const activeId=s.activeId===id?tabs[tabs.length-1].id:s.activeId;
-   return{tabs,activeId,closedTabs:t?[t,...s.closedTabs].slice(0,20):s.closedTabs};}),
+   return{tabs,activeId,split:s.split&&(s.split.leftId===id||s.split.rightId===id)?null:s.split,closedTabs:t?[t,...s.closedTabs].slice(0,20):s.closedTabs};}),
  reopenClosed:()=>set(s=>{const[t,...rest]=s.closedTabs;if(!t)return{};return{tabs:[...s.tabs,t],activeId:t.id,closedTabs:rest};}),
  updateTab:(id,patch)=>set(s=>({tabs:s.tabs.map(t=>t.id===id?{...t,...patch}:t)})),
  navigate:(id,input,opts={})=>{const s=get();const url=resolveInput(input,s.settings);const tab=s.tabs.find(t=>t.id===id);if(!tab)return;
@@ -122,6 +122,42 @@ export const useStore=create((set,get)=>({
  toggleBookmark:(url,title)=>set(s=>s.bookmarks.some(b=>b.url===url)
    ?{bookmarks:s.bookmarks.filter(b=>b.url!==url)}
    :{bookmarks:[...s.bookmarks,{id:uid(),url,title:title||hostOf(url),folder:''}]}),
+ /* ---- bookmarks: folders / clipboard / split ---- */
+ allFolders:()=>{const s=get();return[...new Set([...(s.bookmarkFolders||[]),...s.bookmarks.map(b=>b.folder).filter(Boolean)])];},
+ addBookmarkFolder:(name)=>{name=(name||'').trim();if(!name)return;
+   set(s=>({bookmarkFolders:[...new Set([...(s.bookmarkFolders||[]),name])]}));},
+ renameBookmarkFolder:(oldName,newName)=>{newName=(newName||'').trim();if(!newName||newName===oldName)return;
+   set(s=>({bookmarkFolders:[...new Set((s.bookmarkFolders||[]).map(f=>f===oldName?newName:f))],
+     bookmarks:s.bookmarks.map(b=>b.folder===oldName?{...b,folder:newName}:b)}));},
+ deleteBookmarkFolder:(name)=>set(s=>({bookmarkFolders:(s.bookmarkFolders||[]).filter(f=>f!==name),
+   bookmarks:s.bookmarks.filter(b=>b.folder!==name)})),
+ copyBookmark:(b,mode='copy')=>{try{navigator.clipboard?.writeText(b.url);}catch{}
+   set(s=>({bookmarkClipboard:{kind:'items',mode,items:[{title:b.title,url:b.url}]},
+     ...(mode==='cut'?{bookmarks:s.bookmarks.filter(x=>x.id!==b.id)}:{})}));},
+ copyBookmarkFolder:(name,mode='copy')=>{const items=get().bookmarks.filter(b=>b.folder===name);
+   try{navigator.clipboard?.writeText(items.map(b=>b.url).join('\n'));}catch{}
+   set(s=>({bookmarkClipboard:{kind:'folder',mode,folderName:name,items:items.map(b=>({title:b.title,url:b.url}))},
+     ...(mode==='cut'?{bookmarks:s.bookmarks.filter(b=>b.folder!==name),
+       bookmarkFolders:(s.bookmarkFolders||[]).filter(f=>f!==name)}:{})}));},
+ pasteBookmarks:(targetFolder='')=>{const s=get();const clip=s.bookmarkClipboard;if(!clip?.items?.length&&clip?.kind!=='folder')return;
+   if(clip.kind==='folder'&&!targetFolder){
+     let name=clip.folderName||'Folder';const existing=new Set(s.allFolders());
+     if(existing.has(name)){let n=2;while(existing.has(name+' '+n))n++;name=name+' '+n;}
+     set(st=>({bookmarkFolders:[...new Set([...(st.bookmarkFolders||[]),name])],
+       bookmarks:[...st.bookmarks,...clip.items.map(b=>({id:uid(),title:b.title,url:b.url,folder:name}))],
+       bookmarkClipboard:clip.mode==='cut'?null:clip}));
+     return;}
+   const folder=targetFolder||'';
+   set(st=>({bookmarks:[...st.bookmarks,...clip.items.map(b=>({id:uid(),title:b.title,url:b.url,folder}))],
+     ...(folder?{bookmarkFolders:[...new Set([...(st.bookmarkFolders||[]),folder])]}:{}),
+     bookmarkClipboard:clip.mode==='cut'?null:clip}));},
+ openSplit:(url)=>{const s=get();const cur=s.active();
+   const t=mkTab(url,{private:s.privateMode});
+   set(st=>({tabs:[...st.tabs,t],activeId:t.id,
+     split:{leftId:cur&&cur.id!==t.id?cur.id:t.id,rightId:t.id}}));
+   if(!t.private)analyticsEvent('tab_open');return t;},
+ closeSplit:()=>set({split:null}),
+ setBookmarksBarMode:(mode)=>set(s=>({settings:{...s.settings,bookmarksBarMode:mode,bookmarksBar:mode!=='never'}})),
  startDownload:(name='vero-download.zip',size=24000000)=>{if(isElectron){const t=get().active();guestDownload(t.id,t.url);return;}const d={id:uid(),name,size,got:0,status:'downloading',at:Date.now()};
    set(s=>({downloads:[d,...s.downloads]}));
    const iv=setInterval(()=>{const cur=get().downloads.find(x=>x.id===d.id);
@@ -131,7 +167,7 @@ export const useStore=create((set,get)=>({
      if(got>=size)clearInterval(iv);},350);},
 }));
 const persistShape=s=>({tabs:s.tabs.filter(t=>!t.private).map(t=>({...t,loading:false,loadError:null})),
- activeId:s.activeId,groups:s.groups,settings:s.settings,bookmarks:s.bookmarks,history:s.history,
+ activeId:s.activeId,groups:s.groups,settings:s.settings,bookmarks:s.bookmarks,bookmarkFolders:s.bookmarkFolders||[],history:s.history,
  downloads:s.downloads.filter(d=>!d.private),readingList:s.readingList,topSites:s.topSites,shields:s.shields,
  blockedLog:s.blockedLog.slice(0,60),stats:s.stats,extensions:s.extensions,passwords:s.passwords,
  addresses:s.addresses,payments:s.payments,aiChat:s.aiChat});
@@ -150,10 +186,10 @@ export async function initStore(){
       useStore.setState({
         tabs:priv?[mkTab('brave://newtab',{private:true})]:(disk.tabs?.length?disk.tabs:[mkTab()]),
         activeId:priv?null:(disk.activeId||null),groups:disk.groups||useStore.getState().groups,
-        settings:{...defaultSettings,...(disk.settings||{}),
+        settings:{...defaultSettings,...(disk.settings||{}),bookmarksBarMode:disk.settings?.bookmarksBarMode||(disk.settings?.bookmarksBar===false?'never':'always'),
           shieldsDefault:{...defaultSettings.shieldsDefault,...(disk.settings?.shieldsDefault||{})},
           newtab:{...defaultSettings.newtab,...(disk.settings?.newtab||{})}},
-        bookmarks:disk.bookmarks||seedBookmarks,history:disk.history||[],
+        bookmarks:disk.bookmarks||seedBookmarks,bookmarkFolders:disk.bookmarkFolders||[],history:disk.history||[],
         downloads:(disk.downloads||[]).map(d=>d.status==='downloading'?{...d,status:'interrupted'}:d),
         readingList:disk.readingList||[],topSites:disk.topSites||useStore.getState().topSites,
         shields:disk.shields||{},blockedLog:disk.blockedLog||[],
