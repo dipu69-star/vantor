@@ -1,12 +1,12 @@
 {
-  "versionCode": 10,
-  "versionName": "1.6",
-  "apkUrl": "https://github.com/dipu69-star/vantor/releases/download/v1.6-android/Vantor.apk",
-  "sha256": "623a703994c1dafb6373ea9cc3ae87aeb3126a0fdfc271d04386c1603116b01a",
-  "sizeBytes": 214825,
-  "notes": "Clean Brave-style own UI with minimal text, VANTOR Search (own search page with suggestions, categories and recent searches), and encrypted account-less Sync for bookmarks, settings and open tabs via a sync code and encrypted file.",
+  "versionCode": 11,
+  "versionName": "1.6.1",
+  "apkUrl": "https://github.com/dipu69-star/vantor/releases/download/v1.6.1-android/Vantor.apk",
+  "sha256": "133611bdb60ccd061d16d2e1776bd6ef7a48bc3e3391b2ad7abcba7f28af065b",
+  "sizeBytes": 235305,
+  "notes": "Search fix: visible Search button and every tap path now opens the full results page, Brave Search is the default engine (others still in Settings), back returns to VANTOR Search with your query. New blue eagle logo.",
   "force": false,
-  "pcVersion": "1.2.0",
+  "pcVersion": "1.2.1",
   "pcUrl": "https://github.com/dipu69-star/vantor/releases/download/v1.0.0-pc/VANTOR-Setup.exe",
-  "pcNotes": "Clean Brave-style UI, VANTOR Search, unpacked extension support, and account-less end-to-end encrypted sync with export/import."
+  "pcNotes": "New VANTOR eagle logo across the app icon, homepage, VANTOR Search, About and private window."
 }
