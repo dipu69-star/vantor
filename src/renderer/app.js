@@ -28,6 +28,10 @@ const COSMETIC_CSS = 'ins.adsbygoogle,.adsbygoogle,[id^="google_ads"],[id^="div-
   'max-height:0!important;overflow:hidden!important}';
 const MOBILE_UA = 'Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Mobile Safari/537.36';
 
+const PARAMS = new URLSearchParams(location.search);
+const IS_PRIVATE_WINDOW = PARAMS.get('private') === '1';
+const PRIVATE_PARTITION = PARAMS.get('partition') || 'vantor-private';
+const INITIAL_URL = PARAMS.get('url') || '';
 let S = null;               // persisted state from main
 let tabs = [];
 let activeId = null;
@@ -48,7 +52,7 @@ function persist() {
 }
 function persistNow() {
   clearTimeout(persistTimer); persistTimer = null;
-  if (!S) return;
+  if (!S || IS_PRIVATE_WINDOW) return; // private windows write nothing
   S.sessionTabs = tabs.filter((t) => !t.private && !t.internal).map((t) => t.url);
   try { window.vantor.saveState(S); } catch (e) { /* main gone */ }
 }
@@ -122,7 +126,8 @@ function setSiteSetting(host, key, value) {
 function newTab(opts = {}) {
   const tab = {
     id: ++tabSeq, title: opts.private ? 'Private tab' : (opts.lazy && opts.url ? (hostOf(opts.url) || 'Tab') : 'New tab'),
-    url: opts.url || 'vantor://home', favicon: '', private: !!opts.private,
+    url: opts.url || 'vantor://home', favicon: '',
+    private: IS_PRIVATE_WINDOW || !!opts.private,
     internal: null, webview: null, blocked: 0, zoom: settings().textSize / 100,
     desktopUA: !!settings().desktopDefault, loading: false, canBack: false, canForward: false,
     pinned: !!opts.pinned, muted: false, splitWith: null,
@@ -146,8 +151,8 @@ function closeTab(id) {
   }
   for (const t of tabs) if (t.splitWith === tab.id) t.splitWith = null;
   if (tab.webview) tab.webview.remove();
-  if (tab.private && !tabs.some((t) => t.private)) window.vantor.clearPrivate();
-  if (!tabs.length) { newTab(); return; }
+  if (!IS_PRIVATE_WINDOW && tab.private && !tabs.some((t) => t.private)) window.vantor.clearPrivate();
+  if (!tabs.length) { if (IS_PRIVATE_WINDOW) { window.close(); return; } newTab(); return; }
   if (activeId === id) activeId = tabs[Math.min(i, tabs.length - 1)].id;
   renderTabs(); syncChrome(); persist();
 }
@@ -166,7 +171,7 @@ function ensureWebview(tab) {
   if (tab.webview) return tab.webview;
   const wv = document.createElement('webview');
   wv.setAttribute('allowpopups', '');
-  if (tab.private) wv.setAttribute('partition', 'vantor-private');
+  if (tab.private) wv.setAttribute('partition', PRIVATE_PARTITION);
   const jsOn = settings().javascript && siteSetting(hostOf(tab.url), 'javascript') !== false;
   wv.setAttribute('webpreferences', 'javascript=' + (jsOn ? 'yes' : 'no') +
     ',contextIsolation=yes,nodeIntegration=no');
@@ -278,13 +283,16 @@ function navigate(tab, input, replace) {
   renderTabs(); syncChrome(); persist();
 }
 function renderTabs() {
-  const box = $('tabs'); box.innerHTML = '';
+  const box = $('tabs');
+  const plus = $('new-tab');
+  box.innerHTML = '';
   for (const tab of tabs) {
     const el = document.createElement('div');
     el.className = 'tab' + (tab.id === activeId ? ' active' : '') + (tab.private ? ' private' : '') +
       (tab.pinned ? ' pinned' : '');
     const fav = tab.favicon || faviconUrl(tab.url);
-    el.innerHTML = (fav && !tab.internal ? '<img src="' + esc(fav) + '" alt="">' : '<span>&#9673;</span>') +
+    el.innerHTML = (fav && !tab.internal ? '<img src="' + esc(fav) + '" alt="">'
+      : '<span class="t-ico">' + (tab.private ? '&#128374;' : '&#128737;') + '</span>') +
       '<span class="t-title">' + esc(tab.title) + '</span>' +
       (tab.muted ? '<span class="t-mute" title="Muted">&#128263;</span>' : '') +
       '<button class="t-close" title="Close tab">&times;</button>';
@@ -294,10 +302,14 @@ function renderTabs() {
     el.addEventListener('contextmenu', (e) => { e.preventDefault(); showTabMenu(tab); });
     box.appendChild(el);
   }
+  // Brave-style: "+" sits immediately after the last tab (sticky at the
+  // right edge when tabs overflow, so it is always reachable).
+  if (plus) box.appendChild(plus);
 }
 function syncChrome() {
   const tab = activeTab(); if (!tab) return;
   document.body.classList.toggle('private', !!tab.private);
+  document.body.classList.toggle('private-window', IS_PRIVATE_WINDOW);
   let splitTab = tab.splitWith ? tabs.find((t) => t.id === tab.splitWith) : null;
   if (splitTab && splitTab.internal) { tab.splitWith = null; splitTab = null; }
   $('webviews').classList.toggle('split', !!splitTab);
@@ -373,6 +385,7 @@ async function updateSuggestions() {
   const token = ++sugToken;
   const items = [];
   if (!q) {
+    if (IS_PRIVATE_WINDOW) { showSuggestions([]); return; }
     const clip = (await window.vantor.clipboardText() || '').trim();
     if (token !== sugToken) return;
     if (clip && clip.length < 300) {
@@ -401,7 +414,8 @@ async function updateSuggestions() {
     }
   }
   showSuggestions(items);
-  const wantEngine = settings().suggestions && (!tab.private || settings().privateSuggestions);
+  const wantEngine = !IS_PRIVATE_WINDOW && settings().suggestions &&
+    (!tab.private || settings().privateSuggestions);
   if (!wantEngine) return;
   clearTimeout(updateSuggestions._t);
   updateSuggestions._t = setTimeout(async () => {
@@ -505,7 +519,11 @@ function buildMenu(panel) {
   const tab = activeTab();
   panel.innerHTML = '';
   menuRow(panel, '&#43;', 'New tab', 'Ctrl+T', () => newTab());
-  menuRow(panel, '&#128374;', 'New private tab', 'Ctrl+Shift+N', () => newTab({ private: true }));
+  menuRow(panel, '&#128374;', 'New private window', 'Ctrl+Shift+N',
+    () => window.vantor.openPrivateWindow());
+  if (IS_PRIVATE_WINDOW) {
+    menuRow(panel, '&#10697;', 'New normal window', '', () => window.vantor.openNormalWindow());
+  }
   menuRow(panel, '&#9734;', 'Bookmarks', 'Ctrl+Shift+O', () => navigate(tab, 'vantor://bookmarks'));
   menuRow(panel, '&#128337;', 'History', 'Ctrl+H', () => navigate(tab, 'vantor://history'));
   menuRow(panel, '&#11015;', 'Downloads', 'Ctrl+J', () => navigate(tab, 'vantor://downloads'));
@@ -530,6 +548,7 @@ function buildMenu(panel) {
   menuRow(panel, '&#128247;', 'Screenshot', '', () => screenshot(tab));
   menuRow(panel, '&#9638;', 'QR code for this page', '', () => qrCode(tab));
   menuRow(panel, '&#128250;', 'Picture-in-picture', '', () => pictureInPicture(tab));
+  menuRow(panel, '&#11015;', 'Download video', '', () => downloadVideo(tab));
   menuRow(panel, '&#127760;', 'Translate page', '', () => translatePage(tab));
   menuRow(panel, '&#9707;', tab.splitWith ? 'Close split view' : 'Split view', '', () => toggleSplit(tab));
   menuRow(panel, '&#128269;', 'Search tabs', 'Ctrl+Shift+A', () => tabSearch());
@@ -550,10 +569,15 @@ function showContextMenu(tab, params) {
   panel.innerHTML = '';
   if (params.linkURL) {
     menuRow(panel, '&#8599;', 'Open link in new tab', '', () => newTab({ url: params.linkURL, private: tab.private }));
-    menuRow(panel, '&#128374;', 'Open link in private tab', '', () => newTab({ url: params.linkURL, private: true }));
+    menuRow(panel, '&#128374;', 'Open link in private window', '',
+      () => window.vantor.openPrivateWindow(params.linkURL));
     menuRow(panel, '&#128203;', 'Copy link address', '', () => {
       navigator.clipboard.writeText(params.linkURL).catch(() => {}); toast('Link copied');
     });
+  }
+  if (params.mediaType === 'video' && params.srcURL && isDirectMediaUrl(params.srcURL) &&
+      !isStreamingHost(hostOf(tab.url))) {
+    menuRow(panel, '&#11015;', 'Download video', '', () => startMediaDownload(tab, params.srcURL));
   }
   if (params.selectionText) {
     menuRow(panel, '&#128203;', 'Copy', '', () => {
@@ -600,7 +624,14 @@ function renderPage() {
   if (tab.internal === 'home') renderHome(page, tab);
   else if (tab.internal === 'bookmarks') renderBookmarks(page, tab);
   else if (tab.internal === 'history') renderHistory(page, tab);
-  else if (tab.internal === 'downloads') renderDownloads(page, tab);
+  else if (tab.internal === 'downloads') {
+    renderDownloads(page, tab);
+    window.vantor.downloadsList().then((list) => {
+      managerDownloads = list || [];
+      const t = activeTab();
+      if (t && t.internal === 'downloads') renderDownloads($('page'), t);
+    }).catch(() => {});
+  }
   else if (tab.internal === 'settings') renderSettings(page, tab);
   else if (tab.internal === 'reader') renderReader(page, tab);
   else if (tab.internal === 'error') renderError(page, tab);
@@ -664,12 +695,16 @@ function renderHome(page, tab) {
     '<div class="datetime" id="home-clock">' + esc(now.toLocaleDateString(undefined,
       { weekday: 'long', day: 'numeric', month: 'long' })) + ' &middot; ' +
       esc(now.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })) + '</div>' +
-    (tab.private ? '<div class="sub" style="color:var(--muted)">Private tab — history and cookies are not saved. Private browsing does not make you anonymous online.</div>' : '') +
-    (settings().homeStats ? privacyStatsHtml() : '') +
+    (tab.private ? '<div class="sub" style="color:var(--muted)">' +
+      (IS_PRIVATE_WINDOW
+        ? 'Private window — history, cookies, cache and site data are kept only in memory and destroyed when this window closes. Downloads still save files. Private browsing does not make you anonymous online.'
+        : 'Private tab — history and cookies are not saved. Private browsing does not make you anonymous online.') +
+      '</div>' : '') +
+    (!tab.private && settings().homeStats ? privacyStatsHtml() : '') +
     '<form class="home-search" id="home-search"><input id="home-q" placeholder="Search ' +
       esc((ENGINES[settings().engine] || ENGINES.google).name) + ' or type a URL" autocomplete="off">' +
       '<button type="submit">Search</button></form>' +
-    (settings().homeShortcuts ? '<div class="shortcuts" id="shortcuts"></div>' : '') +
+    (!IS_PRIVATE_WINDOW && settings().homeShortcuts ? '<div class="shortcuts" id="shortcuts"></div>' : '') +
     (settings().homeFrequent && frequent.length && !tab.private
       ? '<div class="section"><h2>Frequently visited</h2>' +
         frequent.map((h) => rowHtml(h, (h.visits || 1) + ' visits')).join('') + '</div>' : '') +
@@ -677,7 +712,7 @@ function renderHome(page, tab) {
       ? '<div class="section"><h2>Recently visited</h2>' +
         recent.map((h) => rowHtml(h, new Date(h.time).toLocaleTimeString(undefined,
           { hour: 'numeric', minute: '2-digit' }))).join('') + '</div>' : '') +
-    (settings().homeNews ? '<div class="section"><h2>Top stories</h2><div id="news">' +
+    (!tab.private && settings().homeNews ? '<div class="section"><h2>Top stories</h2><div id="news">' +
       '<div class="empty">Loading news…</div></div></div>' : '') +
     '</div>';
   page.querySelector('#home-search').addEventListener('submit', (e) => {
@@ -705,7 +740,7 @@ function renderHome(page, tab) {
     sc.appendChild(add);
   }
   wireRows(page, tab);
-  if (settings().homeNews) {
+  if (!tab.private && settings().homeNews) {
     window.vantor.news().then((items) => {
       const box = page.querySelector('#news');
       if (!box) return;
@@ -854,10 +889,47 @@ function fmtSize(n) {
   while (n >= 1024 && i < 3) { n /= 1024; i++; }
   return n.toFixed(i ? 1 : 0) + ' ' + u[i];
 }
+let managerDownloads = [];
+function fmtEta(sec) {
+  if (!sec) return '';
+  if (sec >= 3600) return Math.floor(sec / 3600) + 'h ' + Math.round(sec % 3600 / 60) + 'm left';
+  if (sec >= 60) return Math.floor(sec / 60) + 'm ' + (sec % 60) + 's left';
+  return sec + 's left';
+}
 function renderDownloads(page, tab) {
+  const mgr = managerDownloads;
   const list = S.downloads;
+  const mgrHtml = mgr.map((d) => {
+      const pct = d.total ? Math.min(100, Math.round(d.received / d.total * 100)) : 0;
+      const state = d.state === 'completed' ? 'Done'
+        : d.state === 'cancelled' ? 'Cancelled'
+        : d.state === 'interrupted' ? 'Failed' + (d.error ? ' — ' + d.error : '')
+        : d.state === 'paused' ? 'Paused ' + pct + '%'
+        : 'Downloading ' + pct + '%' +
+          (d.speed ? ' · ' + fmtSize(d.speed) + '/s' : '') +
+          (d.eta ? ' · ' + fmtEta(d.eta) : '') +
+          (d.connections > 1 ? ' · ' + d.connections + ' connections' : '');
+      return '<div class="list-row" style="cursor:default"><div class="grow">' +
+        '<div class="title">' + esc(d.filename) + '</div><div class="url">' + esc(state) +
+        (d.total ? ' &middot; ' + fmtSize(d.received) + ' / ' + fmtSize(d.total) : '') + '</div>' +
+        (d.state === 'downloading' || d.state === 'paused'
+          ? '<div class="dl-bar"><div style="width:' + pct + '%"></div></div>' : '') +
+        '</div>' +
+        (d.state === 'downloading'
+          ? '<button class="btn ghost" data-mpause="' + esc(d.id) + '">Pause</button>' +
+            '<button class="btn ghost" data-mcancel="' + esc(d.id) + '">Cancel</button>'
+          : d.state === 'paused' || d.state === 'interrupted'
+            ? '<button class="btn ghost" data-mresume="' + esc(d.id) + '">Resume</button>' +
+              '<button class="btn ghost" data-mcancel="' + esc(d.id) + '">Cancel</button>'
+            : d.state === 'completed'
+              ? '<button class="btn ghost" data-mopen="' + esc(d.id) + '">Open</button>' +
+                '<button class="btn ghost" data-mfolder="' + esc(d.id) + '">Folder</button>'
+              : '') +
+        '<button class="icon-btn small" data-mremove="' + esc(d.id) + '" title="Remove from list">&times;</button></div>';
+    }).join('');
   page.innerHTML = pageHead('Downloads',
-    list.length ? '<button class="btn ghost" id="dl-clear">Clear list</button>' : '') +
+    (list.length || mgr.length) ? '<button class="btn ghost" id="dl-clear">Clear list</button>' : '') +
+    mgrHtml +
     (list.length ? list.map((d, i) => {
       const pct = d.total ? Math.min(100, Math.round(d.received / d.total * 100)) : 0;
       const state = d.state === 'completed' ? 'Done'
@@ -876,12 +948,33 @@ function renderDownloads(page, tab) {
               '<button class="btn ghost" data-folder="' + i + '">Folder</button>'
             : '') +
         '<button class="icon-btn small" data-remove="' + i + '" title="Remove from list">&times;</button></div>';
-    }).join('') : '<div class="empty">No downloads yet.</div>') + '</div>';
+    }).join('') : (mgr.length ? '' : '<div class="empty">No downloads yet.</div>')) + '</div>';
   const clear = page.querySelector('#dl-clear');
   if (clear) clear.addEventListener('click', () => {
     S.downloads = S.downloads.filter((d) => d.state === 'progressing');
+    window.vantor.downloadsClearCompleted();
+    managerDownloads = managerDownloads.filter((d) => d.state === 'downloading');
     persist(); renderDownloads(page, tab);
   });
+  page.querySelectorAll('[data-mpause]').forEach((el) => el.addEventListener('click', () =>
+    window.vantor.downloadPause(el.dataset.mpause)));
+  page.querySelectorAll('[data-mresume]').forEach((el) => el.addEventListener('click', () =>
+    window.vantor.downloadResume(el.dataset.mresume)));
+  page.querySelectorAll('[data-mcancel]').forEach((el) => el.addEventListener('click', () =>
+    window.vantor.downloadCancelManager(el.dataset.mcancel)));
+  page.querySelectorAll('[data-mremove]').forEach((el) => el.addEventListener('click', () => {
+    window.vantor.downloadRemoveManager(el.dataset.mremove);
+    managerDownloads = managerDownloads.filter((d) => d.id !== el.dataset.mremove);
+    renderDownloads(page, tab);
+  }));
+  page.querySelectorAll('[data-mopen]').forEach((el) => el.addEventListener('click', () => {
+    const d = managerDownloads.find((x) => x.id === el.dataset.mopen);
+    if (d) window.vantor.openPath(d.path);
+  }));
+  page.querySelectorAll('[data-mfolder]').forEach((el) => el.addEventListener('click', () => {
+    const d = managerDownloads.find((x) => x.id === el.dataset.mfolder);
+    if (d) window.vantor.showInFolder(d.path);
+  }));
   page.querySelectorAll('[data-cancel]').forEach((el) => el.addEventListener('click', () =>
     window.vantor.downloadCancel(el.dataset.cancel)));
   page.querySelectorAll('[data-open]').forEach((el) => el.addEventListener('click', () =>
@@ -979,7 +1072,7 @@ function renderSettings(page, tab) {
     '</div>' +
     '<div class="group"><h2>About</h2>' +
       setRow('VANTOR', 'Browse Beyond Limits — version <span id="app-ver">1.0.0</span>', '') +
-      setRow('Check for updates', 'VANTOR also checks automatically after launch',
+      setRow('Check for updates', '<span id="update-status">VANTOR also checks automatically after launch</span>',
         '<button class="btn ghost" id="check-updates">Check now</button>') +
       setRow('Open-source licences', 'Electron/Chromium (BSD), blocklist compilation notes',
         '<button class="btn ghost" id="licences">View</button>') +
@@ -1068,7 +1161,26 @@ function renderSettings(page, tab) {
     }
   });
   page.querySelector('#open-downloads').addEventListener('click', () => navigate(tab, 'vantor://downloads'));
-  page.querySelector('#check-updates').addEventListener('click', () => window.vantor.checkUpdates());
+  const updBtn = page.querySelector('#check-updates');
+  const paintUpdate = (st) => {
+    const label = page.querySelector('#update-status');
+    if (!label || !updBtn) return;
+    if (st.status === 'checking') { label.textContent = 'Checking for updates…'; updBtn.textContent = 'Checking…'; updBtn.disabled = true; }
+    else if (st.status === 'available') { label.textContent = 'VANTOR ' + st.version + ' is available.'; updBtn.textContent = 'Download and install'; updBtn.disabled = false; }
+    else if (st.status === 'downloading') { label.textContent = 'Downloading update… ' + st.percent + '% (' + fmtSize(st.received) + (st.total ? ' / ' + fmtSize(st.total) : '') + ')'; updBtn.textContent = 'Downloading…'; updBtn.disabled = true; }
+    else if (st.status === 'ready') { label.textContent = 'Update ' + st.version + ' downloaded and ready to install.'; updBtn.textContent = 'Install update'; updBtn.disabled = false; }
+    else if (st.status === 'uptodate') { label.textContent = 'VANTOR is up to date.'; updBtn.textContent = 'Check now'; updBtn.disabled = false; }
+    else if (st.status === 'error') { label.textContent = st.error || 'Update check failed.'; updBtn.textContent = 'Check now'; updBtn.disabled = false; }
+    else { label.textContent = 'VANTOR also checks automatically after launch'; updBtn.textContent = 'Check now'; updBtn.disabled = false; }
+    updBtn.dataset.state = st.status;
+  };
+  window.vantor.updateStatus().then(paintUpdate).catch(() => {});
+  window.__paintUpdate = paintUpdate;
+  updBtn.addEventListener('click', () => {
+    const st = updBtn.dataset.state;
+    if (st === 'available' || st === 'ready') window.vantor.downloadUpdate();
+    else window.vantor.checkUpdates();
+  });
   page.querySelector('#vault-open').addEventListener('click', openVault);
   page.querySelector('#licences').addEventListener('click', () => {
     openModal('Open-source licences',
@@ -1085,7 +1197,8 @@ function applyTheme() {
   const dark = s.theme === 'dark' ||
     (s.theme === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
   document.body.classList.toggle('light', !dark);
-  document.documentElement.style.setProperty('--accent', s.accent);
+  document.documentElement.style.setProperty('--accent',
+    IS_PRIVATE_WINDOW ? '#a78bfa' : s.accent);
 }
 
 /* ---------------- find in page ---------------- */
@@ -1125,14 +1238,21 @@ async function init() {
   }
   blocklistSize = await window.vantor.blocklistSize().catch(() => 766);
   applyTheme();
-  const restore = settings().restoreSession && S.sessionTabs && S.sessionTabs.length;
-  if (restore) {
-    S.sessionTabs.slice(0, 12).forEach((url, i) =>
-      newTab({ url, activate: i === 0, lazy: i > 0 }));
-  } else newTab();
+  if (IS_PRIVATE_WINDOW) {
+    document.title = 'VANTOR — Private';
+    document.body.classList.add('private', 'private-window');
+    $('new-private').classList.add('hidden');
+    newTab({ private: true, url: INITIAL_URL || undefined });
+  } else {
+    const restore = settings().restoreSession && S.sessionTabs && S.sessionTabs.length;
+    if (restore) {
+      S.sessionTabs.slice(0, 12).forEach((url, i) =>
+        newTab({ url, activate: i === 0, lazy: i > 0 }));
+    } else newTab();
+  }
 
   $('new-tab').addEventListener('click', () => newTab());
-  $('new-private').addEventListener('click', () => newTab({ private: true }));
+  $('new-private').addEventListener('click', () => window.vantor.openPrivateWindow());
   $('back').addEventListener('click', () => { const t = activeTab(); if (t.webview) t.webview.goBack(); });
   $('forward').addEventListener('click', () => { const t = activeTab(); if (t.webview) t.webview.goForward(); });
   $('reload').addEventListener('click', () => {
@@ -1175,7 +1295,7 @@ async function init() {
     const mod = e.ctrlKey || e.metaKey;
     const tab = activeTab();
     if (mod && e.key.toLowerCase() === 't') { e.preventDefault(); newTab(); }
-    else if (mod && e.shiftKey && e.key.toLowerCase() === 'n') { e.preventDefault(); newTab({ private: true }); }
+    else if (mod && e.shiftKey && e.key.toLowerCase() === 'n') { e.preventDefault(); window.vantor.openPrivateWindow(); }
     else if (mod && e.key.toLowerCase() === 'w') { e.preventDefault(); if (tab) closeTab(tab.id); }
     else if (mod && e.shiftKey && e.key.toLowerCase() === 't') { e.preventDefault(); reopenClosed(); }
     else if (mod && e.shiftKey && e.key.toLowerCase() === 'a') { e.preventDefault(); tabSearch(); }
@@ -1248,12 +1368,33 @@ async function init() {
       }
     }
   });
+  window.vantor.onUpdateStatus((st) => {
+    if (window.__paintUpdate) window.__paintUpdate(st);
+    if (st.status === 'available') toast('VANTOR ' + st.version + ' update available — Settings > About');
+    if (st.status === 'ready') toast('Update downloaded and ready to install');
+    if (st.status === 'error' && st.error) toast(st.error);
+  });
+  window.vantor.onDownloadManager((d) => {
+    const i = managerDownloads.findIndex((x) => x.id === d.id);
+    if (i >= 0) managerDownloads[i] = d; else managerDownloads.unshift(d);
+    if (d.state === 'completed') toast('Download finished: ' + d.filename);
+    if (d.state === 'interrupted') toast('Download failed: ' + d.filename);
+    const tab = activeTab();
+    if (tab && tab.internal === 'downloads') {
+      const now = Date.now();
+      if (d.state !== 'downloading' || now - (window.__dlRenderAt || 0) > 500) {
+        window.__dlRenderAt = now;
+        renderDownloads($('page'), tab);
+      }
+    }
+  });
   window.vantor.onOpenTab(({ url }) => {
     const tab = activeTab();
     newTab({ url, private: !!(tab && tab.private) });
   });
 }
 function toggleBookmark() {
+  if (IS_PRIVATE_WINDOW) { toast('Bookmarks are not saved from a private window'); return; }
   const tab = activeTab();
   if (!tab || tab.internal) { toast('Open a website to bookmark it'); return; }
   const i = S.bookmarks.findIndex((b) => b.url === tab.url);
@@ -1368,6 +1509,11 @@ function renderSidebar(which) {
   const body = $('side-body');
   if (!body) return;
   const tab = activeTab();
+  if (which === 'notes' && IS_PRIVATE_WINDOW) {
+    body.innerHTML = '<h3 style="margin:4px 0 10px">Notes</h3>' +
+      '<div class="empty">Notes are disabled in a private window so nothing is saved.</div>';
+    return;
+  }
   if (which === 'notes') {
     body.innerHTML = '<h3 style="margin:4px 0 10px">Notes</h3>' +
       '<textarea id="side-notes" placeholder="Write a note… saved on this PC only.">' +
@@ -1488,6 +1634,12 @@ function injectForceDark(tab) {
   tab.webview.executeJavaScript(js).catch(() => {});
 }
 async function openVault() {
+  if (IS_PRIVATE_WINDOW) {
+    openModal('Passwords',
+      '<p style="color:var(--muted)">The password vault is not available in a private window.</p>',
+      () => true, 'Close');
+    return;
+  }
   const available = await window.vantor.vaultAvailable();
   if (!available) {
     openModal('Passwords',
@@ -1543,4 +1695,63 @@ function privacyStatsHtml() {
     '<div class="stat"><b>' + data + '</b><span>data saved (estimated)</span></div>' +
     '<div class="stat"><b>' + time + '</b><span>time saved (estimated)</span></div>' +
     '</div></div>';
+}
+
+/* ---------------- direct media download ----------------
+ * Direct file links only (mp4/webm/mkv/mp3...). Streaming services
+ * (YouTube etc.) and HLS/DASH manifests are never offered. */
+const STREAMING_HOSTS = ['youtube.com', 'youtu.be', 'googlevideo.com', 'vimeo.com',
+  'twitch.tv', 'netflix.com', 'hotstar.com', 'primevideo.com', 'disneyplus.com'];
+function isStreamingHost(host) {
+  host = (host || '').toLowerCase();
+  return STREAMING_HOSTS.some((h) => host === h || host.endsWith('.' + h));
+}
+function isDirectMediaUrl(url) {
+  if (!/^https?:\/\//i.test(url || '')) return false;
+  if (isStreamingHost(hostOf(url))) return false;
+  if (/\.(m3u8|mpd)(\?|$)/i.test(url)) return false;
+  return /\.(mp4|webm|mkv|mov|avi|mp3|m4a|ogg|wav|flac)(\?|$)/i.test(url);
+}
+async function startMediaDownload(tab, url) {
+  const res = await window.vantor.downloadStart({
+    url, referer: tab.url, privateTab: !!tab.private
+  }).catch(() => null);
+  if (res) toast('Downloading ' + res.filename + ' — see Downloads');
+  else toast('That file cannot be downloaded directly');
+}
+async function downloadVideo(tab) {
+  if (!tab.webview || tab.internal) { toast('Open a page with a video first'); return; }
+  if (isStreamingHost(hostOf(tab.url))) {
+    toast('Video download is not available on streaming sites');
+    return;
+  }
+  let found = [];
+  try {
+    found = await tab.webview.executeJavaScript(`(function(){
+      var out=[];
+      document.querySelectorAll('video,audio').forEach(function(v){
+        if(v.currentSrc)out.push(v.currentSrc);
+        if(v.src)out.push(v.src);
+        v.querySelectorAll('source').forEach(function(s){if(s.src)out.push(s.src);});
+      });
+      document.querySelectorAll('a[href]').forEach(function(a){
+        if(/\\.(mp4|webm|mkv|mov|mp3|m4a|ogg|wav)(\\?|$)/i.test(a.href))out.push(a.href);
+      });
+      return [...new Set(out)];
+    })()`);
+  } catch (e) { /* ignore */ }
+  found = (found || []).filter(isDirectMediaUrl);
+  if (!found.length) { toast('No direct video file found on this page'); return; }
+  if (found.length === 1) { startMediaDownload(tab, found[0]); return; }
+  openModal('Download video',
+    found.map((u, i) => '<div class="list-row" data-media="' + i + '">' +
+      '<div class="grow"><div class="title">' +
+      esc(decodeURIComponent(u.split('/').pop().split('?')[0] || u)) + '</div>' +
+      '<div class="url">' + esc(u) + '</div></div></div>').join(''),
+    () => true, 'Close');
+  document.querySelectorAll('[data-media]').forEach((el) =>
+    el.addEventListener('click', () => {
+      $('modal-root').innerHTML = '';
+      startMediaDownload(tab, found[Number(el.dataset.media)]);
+    }));
 }

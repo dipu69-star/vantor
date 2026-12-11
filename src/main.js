@@ -8,9 +8,29 @@
 const { app, BrowserWindow, session, ipcMain, shell, dialog, clipboard, net, safeStorage } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const https = require('https');
+const http = require('http');
+const crypto = require('crypto');
 
 const APP_NAME = 'VANTOR';
-let win = null;
+let win = null; // main (normal) window
+/* Window registry: every BrowserWindow (normal + private) is tracked so
+ * IPC, downloads, blocked counts and dialogs go to the owning window,
+ * and private windows can be told apart from normal ones. */
+const windows = new Map(); // chrome webContents.id -> {win, isPrivate, partition}
+const guestOwner = new Map(); // guest webContents.id -> chrome webContents.id
+let privateSeq = 0;
+function recordForSender(sender) { return sender ? windows.get(sender.id) : undefined; }
+function isPrivateSender(sender) { const r = recordForSender(sender); return !!(r && r.isPrivate); }
+function windowForGuest(guestId) {
+  const hostId = guestOwner.get(guestId);
+  const r = hostId && windows.get(hostId);
+  return (r && !r.win.isDestroyed()) ? r.win : null;
+}
+function recordForGuest(guestId) {
+  const hostId = guestOwner.get(guestId);
+  return hostId ? windows.get(hostId) : undefined;
+}
 
 /* ---------------- crash guards + logging ----------------
  * A browser must survive a bad page, a GPU hiccup or a stray exception
@@ -44,10 +64,10 @@ app.on('child-process-gone', (event, details) => {
 });
 // dialog.showMessageBox needs a live parent or no parent at all;
 // passing a null/destroyed window can throw.
-function showBox(opts) {
-  return (win && !win.isDestroyed())
-    ? dialog.showMessageBox(win, opts)
-    : dialog.showMessageBox(opts);
+function showBox(opts, parent) {
+  const p = (parent && !parent.isDestroyed()) ? parent
+    : (win && !win.isDestroyed()) ? win : null;
+  return p ? dialog.showMessageBox(p, opts) : dialog.showMessageBox(opts);
 }
 
 /* ---------------- persistent store ---------------- */
@@ -216,16 +236,17 @@ let lastCounterSave = 0;
 // A heavy page can block hundreds of requests in a second. Counting is
 // cheap; telling the renderer + saving state per request is not — that
 // flood froze the chrome. Batch notifications to at most 2/second.
-function noteBlocked(webContentsId) {
+function noteBlocked(webContentsId, isPrivate) {
   blockedByContents.set(webContentsId, (blockedByContents.get(webContentsId) || 0) + 1);
   store.blockedTotal += 1;
   blockedDirty.add(webContentsId);
   if (!blockedFlushTimer) {
     blockedFlushTimer = setTimeout(() => {
       blockedFlushTimer = null;
-      if (win && !win.isDestroyed()) {
-        for (const id of blockedDirty) {
-          win.webContents.send('blocked', {
+      for (const id of blockedDirty) {
+        const target = windowForGuest(id);
+        if (target) {
+          target.webContents.send('blocked', {
             webContentsId: id, count: blockedByContents.get(id) || 0, total: store.blockedTotal
           });
         }
@@ -233,7 +254,7 @@ function noteBlocked(webContentsId) {
       blockedDirty = new Set();
     }, 500);
   }
-  if (Date.now() - lastCounterSave > 10000) {
+  if (!isPrivate && Date.now() - lastCounterSave > 10000) {
     lastCounterSave = Date.now();
     saveStore();
   }
@@ -262,7 +283,7 @@ function wireSession(ses, isPrivate) {
         }
       }
       if (details.resourceType !== 'mainFrame' && shouldBlock(details.url, pageUrl)) {
-        noteBlocked(details.webContentsId);
+        noteBlocked(details.webContentsId, isPrivate);
         return cb({ cancel: true });
       }
     } catch (e) { crashLog('onBeforeRequest', e); }
@@ -314,6 +335,23 @@ function wireSession(ses, isPrivate) {
 
   ses.setPermissionRequestHandler(async (webContents, permission, callback, details) => {
     try {
+      if (isPrivate) {
+        // Private: sensitive permissions are denied outright; anything
+        // else is asked each time and the decision is never remembered
+        // (remembering would write the private site to disk).
+        const sensitive = ['media', 'geolocation', 'midi', 'clipboard-read',
+          'display-capture', 'idle-detection', 'serial', 'usb', 'hid'];
+        if (sensitive.includes(permission)) return callback(false);
+        const url0 = (details && details.requestingUrl) || webContents.getURL();
+        const host0 = new URL(url0).hostname;
+        const { response: r0 } = await showBox({
+          type: 'question', buttons: ['Allow once', 'Block'], defaultId: 1, cancelId: 1,
+          title: 'Private window permission',
+          message: host0 + ' wants ' + permission + ' in this private window.',
+          detail: 'This choice applies once and is not saved.'
+        }, windowForGuest(webContents.id));
+        return callback(r0 === 0);
+      }
       const url = (details && details.requestingUrl) || webContents.getURL();
       const host = new URL(url).hostname;
       const key = registrable(host) + '|' + permission;
@@ -329,7 +367,7 @@ function wireSession(ses, isPrivate) {
         title: 'Permission request',
         message: host + ' wants to use your ' + label + '.',
         detail: 'VANTOR will remember your choice for this site. You can change it later in Settings > Site settings.'
-      });
+      }, windowForGuest(webContents.id));
       const decision = response === 0 ? 'allow' : 'block';
       store.sitePermissions[key] = decision;
       saveStore();
@@ -337,14 +375,38 @@ function wireSession(ses, isPrivate) {
     } catch (e) { callback(false); }
   });
   ses.setPermissionCheckHandler((webContents, permission, requestingOrigin) => {
+    if (isPrivate) return false;
     try {
       const host = new URL(requestingOrigin).hostname;
       return store.sitePermissions[registrable(host) + '|' + permission] === 'allow';
     } catch (e) { return false; }
   });
 
-  ses.on('will-download', (event, item, webContents) => {
+  ses.on('will-download', async (event, item, webContents) => {
     try {
+      // Direct file downloads go through the fast multi-connection
+      // manager. Anything else (POST results, blobs, unknown types)
+      // keeps Chromium's native download path.
+      const dlUrl = item.getURL();
+      const dlName = item.getFilename() || '';
+      const mime = (() => { try { return item.getMimeType() || ''; } catch (e) { return ''; } })();
+      const directFile = DL_EXTS.includes(dlExtOf(dlName)) ||
+        /^(video|audio)\//.test(mime) || mime === 'application/octet-stream' ||
+        mime === 'application/zip' || mime === 'application/pdf';
+      if (directFile && dlUrlAllowed(dlUrl) && typeof dlStart === 'function') {
+        event.preventDefault();
+        item.cancel();
+        let cookie = '';
+        try {
+          const cookies = await ses.cookies.get({ url: dlUrl });
+          cookie = cookies.map((c) => c.name + '=' + c.value).join('; ');
+        } catch (e) { /* proceed without cookies */ }
+        const ownerRec = recordForGuest(webContents.id);
+        dlStart({ url: dlUrl, filename: dlName, cookie,
+          referer: (() => { try { return webContents.getURL(); } catch (e) { return ''; } })(),
+          isPrivate: !!isPrivate, ownerId: ownerRec ? ownerRec.win.webContents.id : null });
+        return;
+      }
       const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
       let filename = item.getFilename() || 'download';
       const dir = app.getPath('downloads');
@@ -366,8 +428,9 @@ function wireSession(ses, isPrivate) {
         if (!force && now - lastSend < 300) return; // progress flood guard
         lastSend = now;
         try {
-          if (win && !win.isDestroyed()) {
-            win.webContents.send('download', {
+          const target = windowForGuest(webContents.id);
+          if (target) {
+            target.webContents.send('download', {
               id, filename, path: savePath, url: item.getURL(),
               received: item.getReceivedBytes(), total: item.getTotalBytes(),
               state, isPrivate: !!isPrivate, time: now
@@ -443,11 +506,22 @@ async function fetchNews() {
   } catch (e) { return newsCache.items; }
 }
 
-/* ---------------- window ---------------- */
-function createWindow() {
-  win = new BrowserWindow({
+/* ---------------- windows (normal + private) ----------------
+ * A private window is a separate BrowserWindow on its own in-memory
+ * session partition (no "persist:" prefix): cookies, cache and site
+ * storage live only in RAM and are cleared when the window closes.
+ * Nothing about private browsing is written to the store or logs. */
+function createWindow(opts = {}) {
+  const isPrivate = !!opts.private;
+  let partition = null;
+  if (isPrivate) {
+    partition = 'vantor-private-' + (++privateSeq) + '-' + Date.now().toString(36);
+    wireSession(session.fromPartition(partition), true);
+  }
+  const w = new BrowserWindow({
     width: 1280, height: 820, minWidth: 860, minHeight: 560,
-    title: APP_NAME, backgroundColor: '#0a0e16',
+    title: isPrivate ? APP_NAME + ' — Private' : APP_NAME,
+    backgroundColor: isPrivate ? '#150f24' : '#0a0e16',
     icon: path.join(__dirname, '..', 'assets', 'icon.png'),
     autoHideMenuBar: true,
     webPreferences: {
@@ -455,21 +529,86 @@ function createWindow() {
       contextIsolation: true, nodeIntegration: false, webviewTag: true
     }
   });
-  win.loadFile(path.join(__dirname, 'renderer', 'index.html'));
+  const record = { win: w, isPrivate, partition };
+  windows.set(w.webContents.id, record);
+  if (!isPrivate && !win) win = w;
+  const query = {};
+  if (isPrivate) {
+    query.private = '1';
+    query.partition = partition;
+    if (opts.url && /^https?:\/\//.test(opts.url)) query.url = opts.url;
+  }
+  w.loadFile(path.join(__dirname, 'renderer', 'index.html'), { query });
   // If the chrome renderer itself dies (OOM/GPU), reload it in place —
   // the window (and the app) must not vanish with it.
-  win.webContents.on('render-process-gone', (event, details) => {
+  w.webContents.on('render-process-gone', (event, details) => {
     crashLog('chrome-render-process-gone', details.reason + ' exitCode=' + details.exitCode);
-    if (details.reason !== 'clean-exit' && win && !win.isDestroyed()) {
+    if (details.reason !== 'clean-exit' && !w.isDestroyed()) {
       setTimeout(() => {
-        try { if (win && !win.isDestroyed()) win.webContents.reload(); } catch (e) { /* ignore */ }
+        try { if (!w.isDestroyed()) w.webContents.reload(); } catch (e) { /* ignore */ }
       }, 400);
     }
   });
-  win.webContents.on('unresponsive', () => crashLog('chrome-unresponsive', 'renderer unresponsive'));
-  win.on('closed', () => { win = null; });
+  w.webContents.on('unresponsive', () => crashLog('chrome-unresponsive', 'renderer unresponsive'));
+  w.on('closed', () => {
+    windows.delete(w.webContents.id);
+    if (win === w) win = null;
+    if (isPrivate) {
+      for (const [id, it] of dlItems) {
+        if (it.isPrivate && it.ownerId === w.webContents.id) {
+          it.state = 'cancelled';
+          for (const r of it._reqs || []) { try { r.destroy(); } catch (e) { /* ignore */ } }
+          dlItems.delete(id);
+        }
+      }
+    }
+    if (isPrivate && partition) {
+      // Destroy everything the private session held. The partition is
+      // in-memory only, so this plus process exit leaves nothing on disk.
+      try {
+        const ses = session.fromPartition(partition);
+        ses.clearStorageData().catch(() => {});
+        ses.clearCache().catch(() => {});
+        if (ses.clearAuthCache) ses.clearAuthCache().catch(() => {});
+        if (ses.closeAllConnections) ses.closeAllConnections();
+      } catch (e) { /* already gone */ }
+    }
+  });
+  return w;
 }
+function focusOrCreateMain() {
+  if (win && !win.isDestroyed()) {
+    if (win.isMinimized()) win.restore();
+    win.focus();
+  } else if (app.isReady()) createWindow();
+}
+ipcMain.on('open-private-window', (e, url) => {
+  createWindow({ private: true, url: typeof url === 'string' ? url : '' });
+});
+ipcMain.on('open-normal-window', () => { focusOrCreateMain(); });
 
+/* ---------------- in-app auto-update ----------------
+ * Manifest: update.json on GitHub (pcVersion/pcUrl, optional
+ * pcSizeBytes/pcSha256). The installer is built by CI after the
+ * manifest is published, so its hash cannot be in the manifest in
+ * advance — verification runs when the fields are present, otherwise
+ * the download relies on HTTPS from GitHub. Progress is real bytes. */
+const UPDATE_MANIFEST_URL = process.env.VANTOR_UPDATE_MANIFEST_URL ||
+  'https://raw.githubusercontent.com/dipu69-star/vantor/main/update.json';
+let updateManifest = null;
+let updateState = { status: 'idle', version: null, notes: '', percent: 0,
+  received: 0, total: 0, error: '' };
+function broadcastUpdate() {
+  for (const r of windows.values()) {
+    if (!r.win.isDestroyed()) {
+      try { r.win.webContents.send('update-status', updateState); } catch (e) { /* ignore */ }
+    }
+  }
+}
+function setUpdateState(patch) {
+  updateState = { ...updateState, ...patch };
+  broadcastUpdate();
+}
 function versionNewer(a, b) { // is a newer than b? "1.2.3" style
   const pa = String(a).split('.').map(n => parseInt(n, 10) || 0);
   const pb = String(b).split('.').map(n => parseInt(n, 10) || 0);
@@ -478,29 +617,151 @@ function versionNewer(a, b) { // is a newer than b? "1.2.3" style
   }
   return false;
 }
-async function checkForUpdates(manual) {
+function downloadFile(url, dest, onProgress, redirects) {
+  return new Promise((resolve, reject) => {
+    const lib = url.startsWith('https:') ? https : http;
+    const req = lib.get(url, { headers: { 'User-Agent': 'VANTOR/' + app.getVersion() } }, (res) => {
+      if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location) {
+        res.resume();
+        if ((redirects || 0) >= 6) return reject(new Error('Too many redirects'));
+        return resolve(downloadFile(new URL(res.headers.location, url).toString(),
+          dest, onProgress, (redirects || 0) + 1));
+      }
+      if (res.statusCode !== 200) {
+        res.resume();
+        return reject(new Error('Download failed (HTTP ' + res.statusCode + ')'));
+      }
+      const total = Number(res.headers['content-length'] || 0);
+      let received = 0;
+      const out = fs.createWriteStream(dest);
+      res.on('data', (chunk) => {
+        received += chunk.length;
+        if (onProgress) onProgress(received, total);
+      });
+      res.pipe(out);
+      out.on('finish', () => out.close(() => resolve({ received, total })));
+      out.on('error', reject);
+      res.on('error', reject);
+    });
+    req.setTimeout(60000, () => req.destroy(new Error('Download timed out')));
+    req.on('error', reject);
+  });
+}
+async function downloadAndInstallUpdate(parent) {
+  const m = updateManifest;
+  if (!m || !m.pcUrl) return;
+  if (updateState.status === 'downloading') return;
+  const dest = path.join(app.getPath('temp'),
+    'VANTOR-Setup-' + String(m.pcVersion).replace(/[^0-9.]/g, '') + '.exe');
+  setUpdateState({ status: 'downloading', percent: 0, received: 0,
+    total: Number(m.pcSizeBytes || 0), error: '' });
+  let lastBroadcast = 0;
   try {
-    const res = await fetchWithTimeout('https://raw.githubusercontent.com/dipu69-star/vantor/main/update.json', {}, 8000);
+    const { received, total } = await downloadFile(m.pcUrl, dest, (got, tot) => {
+      const now = Date.now();
+      if (now - lastBroadcast < 250 && got !== tot) return;
+      lastBroadcast = now;
+      setUpdateState({ received: got, total: tot || Number(m.pcSizeBytes || 0),
+        percent: tot ? Math.min(100, Math.round(got / tot * 100)) : 0 });
+      if (win && !win.isDestroyed() && tot) win.setProgressBar(got / tot);
+    });
+    if (win && !win.isDestroyed()) win.setProgressBar(-1);
+    // Verify when the manifest carries size/hash (see note above).
+    if (m.pcSizeBytes && received !== Number(m.pcSizeBytes)) {
+      throw new Error('Downloaded file size does not match the update manifest.');
+    }
+    if (m.pcSha256) {
+      const hash = crypto.createHash('sha256');
+      await new Promise((resolve, reject) => {
+        const rs = fs.createReadStream(dest);
+        rs.on('data', (c) => hash.update(c));
+        rs.on('end', resolve); rs.on('error', reject);
+      });
+      if (hash.digest('hex').toLowerCase() !== String(m.pcSha256).toLowerCase()) {
+        try { fs.unlinkSync(dest); } catch (e) { /* ignore */ }
+        throw new Error('Downloaded file failed checksum verification and was deleted.');
+      }
+    }
+    setUpdateState({ status: 'ready', percent: 100, received, total: total || received });
+    if (process.env.VANTOR_UPDATE_TEST_NO_LAUNCH === '1') return; // headless test hook
+    const { response } = await showBox({
+      type: 'info', title: 'Update downloaded',
+      message: 'VANTOR ' + m.pcVersion + ' is downloaded and ready.',
+      detail: 'Install now? VANTOR will close and the installer will open. ' +
+        'Your tabs, bookmarks and settings are kept.',
+      buttons: ['Install now', 'Later'], defaultId: 0, cancelId: 1
+    }, parent);
+    if (response === 0) {
+      const err = await shell.openPath(dest);
+      if (err) throw new Error('Could not start the installer: ' + err);
+      setTimeout(() => app.quit(), 600);
+    }
+  } catch (e) {
+    if (win && !win.isDestroyed()) win.setProgressBar(-1);
+    setUpdateState({ status: 'error', error: String((e && e.message) || e) });
+    const { response } = await showBox({
+      type: 'warning', title: 'Update failed',
+      message: 'The update could not be downloaded or verified.',
+      detail: String((e && e.message) || e),
+      buttons: ['Open download page', 'OK'], defaultId: 0, cancelId: 1
+    }, parent);
+    if (response === 0 && m.pcUrl) shell.openExternal(m.pcUrl).catch(() => {});
+  }
+}
+async function checkForUpdates(manual, parent) {
+  try {
+    setUpdateState({ status: 'checking', error: '' });
+    const res = await fetchWithTimeout(UPDATE_MANIFEST_URL, {}, 8000);
     if (!res.ok) throw new Error('http ' + res.status);
     const m = await res.json();
     if (m.pcVersion && versionNewer(m.pcVersion, app.getVersion())) {
+      updateManifest = m;
+      setUpdateState({ status: 'available', version: m.pcVersion,
+        notes: m.pcNotes || m.notes || '', percent: 0, received: 0,
+        total: Number(m.pcSizeBytes || 0), error: '' });
+      const snooze = store.updateSnooze || {};
+      if (!manual && snooze.version === m.pcVersion && Date.now() < (snooze.until || 0)) {
+        return true; // snoozed; Settings still shows it
+      }
       const { response } = await showBox({
         type: 'info', title: 'VANTOR update available',
         message: 'VANTOR ' + m.pcVersion + ' is available (you have ' + app.getVersion() + ').',
-        detail: (m.pcNotes || m.notes || '') + '\n\nDownload the new installer and run it to update.',
-        buttons: ['Download update', 'Later'], defaultId: 0, cancelId: 1
-      });
-      if (response === 0 && m.pcUrl) shell.openExternal(m.pcUrl).catch(() => {});
+        detail: (m.pcNotes || m.notes || '') +
+          '\n\nDownload and install it inside VANTOR, or choose Later.',
+        buttons: ['Download and install', 'Later', 'Open download page'],
+        defaultId: 0, cancelId: 1
+      }, parent);
+      if (response === 0) downloadAndInstallUpdate(parent);
+      else if (response === 2 && m.pcUrl) shell.openExternal(m.pcUrl).catch(() => {});
+      else {
+        store.updateSnooze = { version: m.pcVersion, until: Date.now() + 24 * 3600 * 1000 };
+        saveStore();
+      }
       return true;
     }
-    if (manual) await showBox({ type: 'info', title: 'VANTOR', message: 'VANTOR is up to date (' + app.getVersion() + ').', buttons: ['OK'] });
+    updateManifest = null;
+    setUpdateState({ status: 'uptodate', version: app.getVersion(), error: '' });
+    if (manual) await showBox({ type: 'info', title: 'VANTOR', message: 'VANTOR is up to date (' + app.getVersion() + ').', buttons: ['OK'] }, parent);
     return false;
   } catch (e) {
-    if (manual) await showBox({ type: 'warning', title: 'VANTOR', message: 'Could not check for updates. Check your connection and try again.', buttons: ['OK'] });
+    setUpdateState({ status: 'error', error: 'Could not check for updates.' });
+    if (manual) await showBox({ type: 'warning', title: 'VANTOR', message: 'Could not check for updates. Check your connection and try again.', buttons: ['OK'] }, parent);
     return false;
   }
 }
-ipcMain.on('check-updates', () => { checkForUpdates(true); });
+ipcMain.on('check-updates', (e) => {
+  const r = recordForSender(e.sender);
+  checkForUpdates(true, r ? r.win : null);
+});
+ipcMain.handle('update-status', () => updateState);
+ipcMain.on('update-download', (e) => {
+  const r = recordForSender(e.sender);
+  if (updateManifest) downloadAndInstallUpdate(r ? r.win : null);
+  else checkForUpdates(true, r ? r.win : null);
+});
+ipcMain.on('update-open-page', () => {
+  if (updateManifest && updateManifest.pcUrl) shell.openExternal(updateManifest.pcUrl).catch(() => {});
+});
 
 // Single instance: a second launch focuses the existing window instead
 // of starting a rival process fighting over the same state file.
@@ -508,21 +769,18 @@ const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
   app.quit();
 } else {
-  app.on('second-instance', () => {
-    if (win && !win.isDestroyed()) {
-      if (win.isMinimized()) win.restore();
-      win.focus();
-    } else if (app.isReady()) createWindow();
-  });
+  app.on('second-instance', () => { focusOrCreateMain(); });
 }
 
 app.whenReady().then(() => {
+  dlLoad();
   loadBlocklist();
   refreshShieldSets();
   wireSession(session.defaultSession, false);
-  wireSession(session.fromPartition('vantor-private'), true);
+  wireSession(session.fromPartition('vantor-private'), true); // legacy in-window private tabs
   createWindow();
-  setTimeout(() => { checkForUpdates(false); }, 6000);
+  setTimeout(() => { checkForUpdates(false); },
+    Number(process.env.VANTOR_UPDATE_CHECK_DELAY_MS || 6000));
   app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 });
 app.on('before-quit', () => { flushStoreSync(); });
@@ -531,22 +789,26 @@ app.on('window-all-closed', () => { flushStoreSync(); app.quit(); });
 // HTML5 fullscreen for guest webviews + external protocol links.
 app.on('web-contents-created', (event, contents) => {
   if (contents.getType() === 'webview') {
+    if (contents.hostWebContents) guestOwner.set(contents.id, contents.hostWebContents.id);
     // A crashed/OOM-killed tab reports to the chrome, which shows a
     // reload page for that tab only — the browser stays alive.
     contents.on('render-process-gone', (event, details) => {
-      crashLog('tab-render-process-gone', details.reason + ' exitCode=' + details.exitCode +
-        ' url=' + contents.getURL());
+      // No URL in the log: private browsing must leave no trace.
+      crashLog('tab-render-process-gone', details.reason + ' exitCode=' + details.exitCode);
       blockedByContents.delete(contents.id);
-      if (details.reason !== 'clean-exit' && win && !win.isDestroyed()) {
-        win.webContents.send('tab-crashed', { webContentsId: contents.id, reason: details.reason });
+      const owner = windowForGuest(contents.id);
+      if (details.reason !== 'clean-exit' && owner) {
+        owner.webContents.send('tab-crashed', { webContentsId: contents.id, reason: details.reason });
       }
+      guestOwner.delete(contents.id);
     });
-    contents.on('enter-html-full-screen', () => { if (win) win.setFullScreen(true); });
-    contents.on('leave-html-full-screen', () => { if (win) win.setFullScreen(false); });
+    contents.on('enter-html-full-screen', () => { const o = windowForGuest(contents.id); if (o) o.setFullScreen(true); });
+    contents.on('leave-html-full-screen', () => { const o = windowForGuest(contents.id); if (o) o.setFullScreen(false); });
     contents.setWindowOpenHandler(({ url, disposition }) => {
       if (/^(https?|about):/.test(url)) {
         if (!store.settings.popups && disposition === 'new-window') return { action: 'deny' };
-        if (win && !win.isDestroyed()) win.webContents.send('open-tab', { url });
+        const owner = windowForGuest(contents.id);
+        if (owner) owner.webContents.send('open-tab', { url });
       } else {
         shell.openExternal(url).catch(() => {});
       }
@@ -556,8 +818,17 @@ app.on('web-contents-created', (event, contents) => {
 });
 
 /* ---------------- IPC ---------------- */
-ipcMain.handle('get-state', () => store);
+ipcMain.handle('get-state', (e) => {
+  if (isPrivateSender(e.sender)) {
+    // Sanitised copy: a private window never sees history, downloads,
+    // restored tabs, notes or saved site decisions.
+    return { ...store, history: [], downloads: [], sessionTabs: [],
+      notes: '', siteSettings: {}, sitePermissions: {} };
+  }
+  return store;
+});
 ipcMain.on('save-state', (e, partial) => {
+  if (isPrivateSender(e.sender)) return; // private windows write nothing
   try {
     if (partial && typeof partial === 'object') {
       store = { ...store, ...partial, settings: { ...DEFAULT_SETTINGS, ...(partial.settings || store.settings) } };
@@ -568,16 +839,19 @@ ipcMain.on('save-state', (e, partial) => {
     }
   } catch (err) { crashLog('save-state', err); }
 });
-ipcMain.handle('suggestions', (e, engine, query) => fetchSuggestions(engine, query));
-ipcMain.handle('news', () => fetchNews());
-ipcMain.handle('clipboard-text', () => clipboard.readText());
+ipcMain.handle('suggestions', (e, engine, query) =>
+  isPrivateSender(e.sender) ? [] : fetchSuggestions(engine, query));
+ipcMain.handle('news', (e) => isPrivateSender(e.sender) ? [] : fetchNews());
+ipcMain.handle('clipboard-text', (e) => isPrivateSender(e.sender) ? '' : clipboard.readText());
 ipcMain.handle('blocklist-size', () => blocklist.size);
 ipcMain.on('download-cancel', (e, id) => { const item = downloadItems.get(id); if (item) item.cancel(); });
 ipcMain.on('open-path', (e, p) => { if (p) shell.openPath(p); });
 ipcMain.on('show-in-folder', (e, p) => { if (p) shell.showItemInFolder(p); });
 ipcMain.on('open-external', (e, url) => { if (url) shell.openExternal(url).catch(() => {}); });
 ipcMain.handle('clear-data', async (e, what) => {
-  const ses = session.defaultSession;
+  const rec = recordForSender(e.sender);
+  const ses = rec && rec.isPrivate && rec.partition
+    ? session.fromPartition(rec.partition) : session.defaultSession;
   try {
     if (what.cookies) await ses.clearStorageData({ storages: ['cookies'] });
     if (what.cache) await ses.clearCache();
@@ -586,9 +860,11 @@ ipcMain.handle('clear-data', async (e, what) => {
   return true;
 });
 ipcMain.handle('app-version', () => app.getVersion());
-ipcMain.on('clear-private', async () => {
+ipcMain.on('clear-private', async (e) => {
   try {
-    const ses = session.fromPartition('vantor-private');
+    const rec = recordForSender(e.sender);
+    const ses = session.fromPartition(
+      rec && rec.isPrivate && rec.partition ? rec.partition : 'vantor-private');
     await ses.clearStorageData();
     await ses.clearCache();
   } catch (e) { /* private data is in-memory anyway */ }
@@ -618,8 +894,10 @@ function saveVault(list) {
   try { fs.writeFileSync(vaultPath(), JSON.stringify(list)); } catch (e) { /* ignore */ }
 }
 ipcMain.handle('vault-available', () => { try { return safeStorage.isEncryptionAvailable(); } catch (e) { crashLog('vault-available', e); return false; } });
-ipcMain.handle('vault-list', () => loadVault().map((v) => ({ site: v.site, username: v.username })));
+ipcMain.handle('vault-list', (e) => isPrivateSender(e.sender) ? [] :
+  loadVault().map((v) => ({ site: v.site, username: v.username })));
 ipcMain.handle('vault-add', (e, entry) => {
+  if (isPrivateSender(e.sender)) return false;
   try {
   if (!safeStorage.isEncryptionAvailable()) return false;
   const list = loadVault();
@@ -632,14 +910,286 @@ ipcMain.handle('vault-add', (e, entry) => {
   } catch (err) { crashLog('vault-add', err); return false; }
 });
 ipcMain.handle('vault-reveal', (e, index) => {
+  if (isPrivateSender(e.sender)) return null;
   const list = loadVault();
   if (!list[index]) return null;
   try { return safeStorage.decryptString(Buffer.from(list[index].secret, 'base64')); }
   catch (err) { return null; }
 });
 ipcMain.handle('vault-delete', (e, index) => {
+  if (isPrivateSender(e.sender)) return false;
   const list = loadVault();
   list.splice(index, 1);
   saveVault(list);
   return true;
+});
+
+/* ---------------- fast download manager ----------------
+ * Multi-connection range downloads for direct file URLs only.
+ * No streaming-service extraction: HLS/DASH manifests and known
+ * streaming hosts are refused. Private-window downloads save the
+ * file but are never recorded in the downloads state file. */
+const DL_EXTS = ['mp4','webm','mkv','mov','avi','mp3','m4a','ogg','wav','flac',
+  'zip','rar','7z','tar','gz','pdf','exe','msi','apk','iso','dmg','bin','epub'];
+const DL_BLOCKED_HOSTS = ['youtube.com','youtu.be','googlevideo.com','vimeo.com',
+  'twitch.tv','netflix.com','hotstar.com','primevideo.com','disneyplus.com'];
+function dlUrlAllowed(urlStr) {
+  let u;
+  try { u = new URL(urlStr); } catch (e) { return false; }
+  if (!/^https?:$/.test(u.protocol)) return false;
+  const host = u.hostname.toLowerCase();
+  if (DL_BLOCKED_HOSTS.some((h) => host === h || host.endsWith('.' + h))) return false;
+  if (/\.(m3u8|mpd)(\?|$)/i.test(u.pathname + u.search)) return false;
+  return true;
+}
+function dlExtOf(name) {
+  const m = String(name || '').toLowerCase().match(/\.([a-z0-9]{2,5})(\?|$)/);
+  return m ? m[1] : '';
+}
+const dlStatePath = () => path.join(app.getPath('userData'), 'vantor-downloads.json');
+const dlItems = new Map(); // id -> item (runtime fields prefixed _)
+function dlPublic(it) {
+  return { id: it.id, url: it.isPrivate ? '' : it.url, filename: it.filename,
+    path: it.path, total: it.total, received: it.received, state: it.state,
+    speed: it.speed || 0, eta: it.eta || 0, connections: it.connections || 1,
+    isPrivate: !!it.isPrivate, time: it.time, error: it.error || '' };
+}
+function dlBroadcast(it) {
+  const data = dlPublic(it);
+  if (it.isPrivate) {
+    const r = it.ownerId && windows.get(it.ownerId);
+    if (r && !r.win.isDestroyed()) {
+      try { r.win.webContents.send('download-manager', data); } catch (e) { /* ignore */ }
+    }
+    return;
+  }
+  for (const r of windows.values()) {
+    if (!r.isPrivate && !r.win.isDestroyed()) {
+      try { r.win.webContents.send('download-manager', data); } catch (e) { /* ignore */ }
+    }
+  }
+}
+function dlPersist() {
+  try {
+    const list = [...dlItems.values()].filter((i) => !i.isPrivate).map((i) => ({
+      id: i.id, url: i.url, filename: i.filename, path: i.path, total: i.total,
+      received: i.received, state: i.state === 'downloading' ? 'paused' : i.state,
+      connections: i.connections, segments: i.segments, time: i.time,
+      headers: i.headers || {}
+    }));
+    fs.writeFileSync(dlStatePath(), JSON.stringify(list.slice(0, 100)));
+  } catch (e) { /* ignore */ }
+}
+function dlLoad() {
+  try {
+    for (const raw of JSON.parse(fs.readFileSync(dlStatePath(), 'utf8'))) {
+      dlItems.set(raw.id, { ...raw, speed: 0, eta: 0, isPrivate: false,
+        state: raw.state === 'downloading' ? 'paused' : raw.state, _reqs: [] });
+    }
+  } catch (e) { /* first run */ }
+}
+function dlUniquePath(dir, filename) {
+  let name = filename, savePath = path.join(dir, name);
+  if (fs.existsSync(savePath)) {
+    const ext = path.extname(name);
+    const base = name.slice(0, name.length - ext.length);
+    let n = 1;
+    while (fs.existsSync(path.join(dir, base + ' (' + n + ')' + ext))) n++;
+    name = base + ' (' + n + ')' + ext;
+    savePath = path.join(dir, name);
+  }
+  return { name, savePath };
+}
+function dlRequest(url, headers, redirects) {
+  return new Promise((resolve, reject) => {
+    const lib = url.startsWith('https:') ? https : http;
+    const req = lib.get(url, { headers }, (res) => {
+      if ([301,302,303,307,308].includes(res.statusCode) && res.headers.location) {
+        res.resume();
+        if ((redirects || 0) >= 6) return reject(new Error('Too many redirects'));
+        return resolve(dlRequest(new URL(res.headers.location, url).toString(),
+          headers, (redirects || 0) + 1));
+      }
+      resolve({ res, req });
+    });
+    req.setTimeout(60000, () => req.destroy(new Error('Download timed out')));
+    req.on('error', reject);
+  });
+}
+async function dlProbe(it) {
+  const headers = { ...(it.headers || {}), Range: 'bytes=0-0' };
+  const { res } = await dlRequest(it.url, headers);
+  const range = res.headers['content-range'] || '';
+  const m = range.match(/\/(\d+)$/);
+  const total = m ? Number(m[1]) : Number(res.headers['content-length'] || 0);
+  const ranges = res.statusCode === 206 && !!m;
+  res.resume();
+  return { total, ranges };
+}
+function dlUpdateSpeed(it) {
+  const now = Date.now();
+  const dt = (now - (it._speedAt || now)) / 1000;
+  if (dt >= 0.5) {
+    const inst = (it.received - (it._speedBytes || 0)) / dt;
+    it.speed = it.speed ? Math.round(it.speed * 0.6 + inst * 0.4) : Math.round(inst);
+    it._speedAt = now; it._speedBytes = it.received;
+    it.eta = it.speed > 0 && it.total > it.received
+      ? Math.round((it.total - it.received) / it.speed) : 0;
+  }
+}
+async function dlRun(it) {
+  if (it.state === 'downloading') return;
+  it.state = 'downloading'; it.error = '';
+  it._reqs = []; it._speedAt = Date.now(); it._speedBytes = it.received;
+  dlBroadcast(it);
+  try {
+    if (!it.total || !it.segments) {
+      const probe = await dlProbe(it);
+      it.total = probe.total;
+      const conns = probe.ranges && it.total > 2 * 1024 * 1024 ? 8 : 1;
+      it.connections = conns;
+      it.segments = [];
+      if (conns === 1) {
+        it.segments.push({ start: 0, end: it.total ? it.total - 1 : -1, done: 0 });
+      } else {
+        const size = Math.ceil(it.total / conns);
+        for (let i = 0; i < conns; i++) {
+          const start = i * size;
+          const end = Math.min(it.total - 1, start + size - 1);
+          if (start <= end) it.segments.push({ start, end, done: 0 });
+        }
+      }
+      // Preallocate so segment writes land at the right offsets.
+      const fd = fs.openSync(it.path, 'w');
+      if (it.total) fs.ftruncateSync(fd, it.total);
+      fs.closeSync(fd);
+      it.received = 0;
+    }
+    const fd = fs.openSync(it.path, 'r+');
+    it._fd = fd;
+    let lastBroadcast = 0;
+    const segmentJob = async (seg) => {
+      while (seg.done <= seg.end - seg.start) {
+        if (it.state !== 'downloading') return;
+        const from = seg.start + seg.done;
+        const headers = { ...(it.headers || {}) };
+        if (it.connections > 1 || seg.done > 0) {
+          headers.Range = 'bytes=' + from + '-' + seg.end;
+        }
+        const { res, req } = await dlRequest(it.url, headers);
+        it._reqs.push(req);
+        if (res.statusCode !== 200 && res.statusCode !== 206) {
+          res.resume();
+          throw new Error('Download failed (HTTP ' + res.statusCode + ')');
+        }
+        if (seg.done > 0 && res.statusCode === 200 && it.connections === 1) {
+          // Server ignored the range: restart this segment from zero.
+          it.received -= seg.done; seg.done = 0;
+        }
+        await new Promise((resolve, reject) => {
+          res.on('data', (chunk) => {
+            if (it.state !== 'downloading') { req.destroy(); return; }
+            try {
+              fs.writeSync(fd, chunk, 0, chunk.length, seg.start + seg.done);
+            } catch (e) { req.destroy(e); return; }
+            seg.done += chunk.length;
+            it.received += chunk.length;
+            dlUpdateSpeed(it);
+            const now = Date.now();
+            if (now - lastBroadcast > 300) { lastBroadcast = now; dlBroadcast(it); }
+          });
+          res.on('end', resolve);
+          res.on('error', reject);
+          req.on('error', reject);
+        });
+        if (it.state !== 'downloading') return;
+        if (seg.done > seg.end - seg.start) break;
+        // Short read: loop re-requests the remainder (resume within run).
+        if (res.complete === false) continue;
+        break;
+      }
+    };
+    await Promise.all(it.segments.map(segmentJob));
+    try { fs.closeSync(fd); } catch (e) { /* ignore */ }
+    it._fd = null;
+    if (it.state !== 'downloading') { dlPersist(); dlBroadcast(it); return; }
+    if (it.total && it.received < it.total) throw new Error('Download incomplete');
+    it.state = 'completed'; it.speed = 0; it.eta = 0;
+    if (!it.total) it.total = it.received;
+  } catch (e) {
+    if (it._fd) { try { fs.closeSync(it._fd); } catch (err) { /* ignore */ } it._fd = null; }
+    if (it.state === 'downloading') {
+      it.state = 'interrupted';
+      it.error = String((e && e.message) || e);
+    }
+  }
+  dlPersist(); dlBroadcast(it);
+}
+async function dlStart(opts) {
+  if (!dlUrlAllowed(opts.url)) return null;
+  let filename = opts.filename || '';
+  if (!filename) {
+    try { filename = decodeURIComponent(new URL(opts.url).pathname.split('/').pop() || 'download'); }
+    catch (e) { filename = 'download'; }
+  }
+  filename = filename.replace(/[\\/:*?"<>|]/g, '_') || 'download';
+  const { name, savePath } = dlUniquePath(app.getPath('downloads'), filename);
+  const headers = { 'User-Agent': opts.userAgent || ('Mozilla/5.0 (Windows NT 10.0; Win64; x64) VANTOR/' + app.getVersion()) };
+  if (opts.cookie) headers.Cookie = opts.cookie;
+  if (opts.referer) headers.Referer = opts.referer;
+  const it = {
+    id: Date.now().toString(36) + Math.random().toString(36).slice(2, 8),
+    url: opts.url, filename: name, path: savePath, total: 0, received: 0,
+    state: 'paused', speed: 0, eta: 0, connections: 1, segments: null,
+    isPrivate: !!opts.isPrivate, ownerId: opts.ownerId || null,
+    time: Date.now(), headers, _reqs: []
+  };
+  dlItems.set(it.id, it);
+  dlPersist(); dlBroadcast(it);
+  dlRun(it);
+  return dlPublic(it);
+}
+function dlPause(it) {
+  if (it.state !== 'downloading') return;
+  it.state = 'paused'; it.speed = 0; it.eta = 0;
+  for (const r of it._reqs || []) { try { r.destroy(); } catch (e) { /* ignore */ } }
+  it._reqs = [];
+  dlPersist(); dlBroadcast(it);
+}
+ipcMain.handle('downloads-list', (e) => {
+  const rec = recordForSender(e.sender);
+  return [...dlItems.values()]
+    .filter((i) => rec && rec.isPrivate ? (i.isPrivate && i.ownerId === e.sender.id) : !i.isPrivate)
+    .sort((a, b) => b.time - a.time).map(dlPublic);
+});
+ipcMain.handle('download-start', async (e, opts) => {
+  const rec = recordForSender(e.sender);
+  let cookie = '';
+  try {
+    const ses = rec && rec.isPrivate && rec.partition
+      ? session.fromPartition(rec.partition)
+      : (opts && opts.privateTab ? session.fromPartition('vantor-private') : session.defaultSession);
+    const cookies = await ses.cookies.get({ url: opts.url });
+    cookie = cookies.map((c) => c.name + '=' + c.value).join('; ');
+  } catch (err) { /* proceed without cookies */ }
+  return dlStart({ url: opts.url, filename: opts.filename, referer: opts.referer,
+    cookie, isPrivate: !!(rec && rec.isPrivate) || !!(opts && opts.privateTab),
+    ownerId: e.sender.id });
+});
+ipcMain.on('download-pause', (e, id) => { const it = dlItems.get(id); if (it) dlPause(it); });
+ipcMain.on('download-resume', (e, id) => { const it = dlItems.get(id); if (it) dlRun(it); });
+ipcMain.on('download-cancel-manager', (e, id) => {
+  const it = dlItems.get(id); if (!it) return;
+  it.state = 'cancelled';
+  for (const r of it._reqs || []) { try { r.destroy(); } catch (err) { /* ignore */ } }
+  dlPersist(); dlBroadcast(it);
+});
+ipcMain.on('download-remove-manager', (e, id) => {
+  dlItems.delete(id); dlPersist();
+});
+ipcMain.on('downloads-clear-completed', () => {
+  for (const [id, it] of dlItems) {
+    if (!it.isPrivate && it.state !== 'downloading') dlItems.delete(id);
+  }
+  dlPersist();
 });
