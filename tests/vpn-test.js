@@ -40,3 +40,17 @@ assert.strictEqual(vpn.validateProxy({ mode: 'socks4', host: 'x.example', port: 
 assert.strictEqual(vpn.proxyRules({ mode: 'off' }), null);
 
 console.log('vpn tests passed');
+
+const free = vpn.parseFreeProxies({ proxies: [
+  { ip: '1.2.3.4', port: 1080, alive: true, timeout: 200, uptime: 90,
+    ip_data: { country: 'Germany', countryCode: 'DE', city: 'Berlin' } },
+  { ip: '5.6.7.8', port: 1080, alive: true, timeout: 100, uptime: 80,
+    ip_data: { country: 'Germany', countryCode: 'DE' } },
+  { ip: 'bad', port: 1080, alive: true, timeout: 50, ip_data: {} },
+  { ip: '9.9.9.9', port: 1080, alive: false, timeout: 10, ip_data: {} }
+]});
+assert.strictEqual(free.length, 2);
+assert.strictEqual(free[0].ip, '5.6.7.8', 'fastest first');
+assert.deepStrictEqual(vpn.groupByCountry(free),
+  [{ country: 'Germany', countryShort: 'DE', count: 2, bestPing: 100 }]);
+console.log('free vpn tests passed');

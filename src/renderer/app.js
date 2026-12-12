@@ -2544,79 +2544,68 @@ function handleShortcut(e, omni) {
 
 /* ---------------- VPN (VPN Gate / OpenVPN + manual proxy) ---------------- */
 let vpnStatusCache = null;
-let vpnServersCache = null;
+let vpnCountriesCache = null;
 function renderVpn(page, tab) {
   const st = vpnStatusCache;
-  const conn = st ? st.connection : { state: 'disconnected' };
+  const free = (st && st.free) || { state: 'disconnected' };
   const proxy = (st && st.proxy) || { mode: 'off', host: '', port: 0 };
   const q = (renderVpn._q || '').toLowerCase();
-  const servers = (vpnServersCache || []).filter((x) =>
-    !q || (x.country + ' ' + x.countryShort + ' ' + x.hostName).toLowerCase().includes(q));
-  const stateLabel = { disconnected: 'Not connected', connecting: 'Connecting…',
-    connected: 'Connected', failed: 'Connection failed' }[conn.state] || conn.state;
+  const countries = (vpnCountriesCache || []).filter((x) =>
+    !q || x.country.toLowerCase().includes(q));
+  const connected = free.state === 'connected';
+  const connecting = free.state === 'connecting';
   page.innerHTML = pageHead('VPN') +
-    '<div class="group"><h2>Free public servers (VPN Gate)</h2>' +
-    '<div class="settings-note">These are free OpenVPN servers run by volunteers ' +
-    'around the world. The operator can see your traffic metadata — never use them ' +
-    'for banking, passwords or anything sensitive. Vero only shows Connected when ' +
-    'the real OpenVPN program on this PC confirms the tunnel is up; a connected ' +
-    'tunnel covers normal and private windows.</div>' +
-    '<div class="set-row"><div class="grow"><div class="label">' + esc(stateLabel) +
-    (conn.country ? ' — ' + esc(conn.country) + ' (' + esc(conn.hostName) + ')' : '') +
-    '</div><div class="hint">' +
-    (st && !st.openvpnFound
-      ? 'OpenVPN is not installed on this PC. Install it from openvpn.net to connect, or download a config below.'
-      : st ? 'OpenVPN found: ' + esc(st.openvpnPath) : 'Checking…') +
-    (conn.error ? '<br>' + esc(conn.error) : '') + '</div></div>' +
-    (conn.state === 'connected' || conn.state === 'connecting'
-      ? '<button class="btn danger" id="vpn-disconnect">Disconnect</button>' : '') +
+    '<div class="group"><h2>Built-in free VPN</h2>' +
+    '<div class="settings-note">Free servers are built in — one tap to connect, ' +
+    'nothing to install. Vero checks your IP through the server and only shows ' +
+    'Connected when it really changed. It covers Vero windows (normal + private), ' +
+    'not other apps on this PC. Free public servers can see traffic metadata — ' +
+    'never use them for banking or passwords.</div>' +
+    '<div class="set-row"><div class="grow"><div class="label">' +
+    (connected ? '&#128994; Connected — ' + esc(free.country) +
+      (free.countryShort ? ' (' + esc(free.countryShort) + ')' : '')
+      : connecting ? 'Connecting…' : 'Not connected') + '</div>' +
+    '<div class="hint">' + (connected
+      ? 'Your Vero IP: ' + esc(free.ip) + (free.ping ? ' · server ping ' + free.ping + ' ms' : '')
+      : free.error ? esc(free.error) : 'Pick a country below, or connect to the fastest server.') +
+    '</div></div>' +
+    (connected || connecting
+      ? '<button class="btn danger" id="vpn-disconnect">Disconnect</button>'
+      : '<button class="btn" id="vpn-connect-fast">Connect</button>') +
     '</div>' +
-    (conn.logTail && conn.logTail.length
-      ? '<div class="settings-note" style="font-family:ui-monospace,monospace;white-space:pre-wrap">' +
-        esc(conn.logTail.join('\n')) + '</div>' : '') +
     '<div class="search-box"><span>&#128269;</span><input id="vpn-q" ' +
-    'placeholder="Search country or server" value="' + esc(renderVpn._q || '') + '"></div>' +
+    'placeholder="Search country" value="' + esc(renderVpn._q || '') + '"></div>' +
     '<div style="display:flex;gap:8px;margin-bottom:14px">' +
-    '<button class="btn ghost" id="vpn-refresh">Refresh server list</button>' +
-    (vpnServersCache ? '<span class="meta" style="align-self:center;color:var(--muted)">' +
-      vpnServersCache.length + ' servers, fastest first</span>' : '') + '</div>' +
-    (vpnServersCache === null
-      ? '<div class="empty">Loading servers from VPN Gate…</div>'
-      : servers.length ? servers.slice(0, 60).map((x) =>
+    '<button class="btn ghost" id="vpn-refresh">Refresh servers</button>' +
+    (vpnCountriesCache ? '<span class="meta" style="align-self:center;color:var(--muted)">' +
+      vpnCountriesCache.length + ' countries, fastest first</span>' : '') + '</div>' +
+    (vpnCountriesCache === null
+      ? '<div class="empty">Loading free servers…</div>'
+      : countries.length ? countries.map((x) =>
         '<div class="list-row" style="cursor:default"><div class="grow">' +
-        '<div class="title">' + esc(x.country) + ' (' + esc(x.countryShort) + ') · ' +
-        esc(x.hostName) + '</div><div class="url">' +
-        Math.round(x.speed / 100000) / 10 + ' Mbps · ping ' + x.ping + ' ms · ' +
-        x.sessions + ' sessions · logs: ' + esc(x.logType || 'unknown') + '</div></div>' +
-        '<button class="btn ghost" data-vpn-config="' + esc(x.id) + '">Config</button>' +
-        '<button class="btn" data-vpn-connect="' + esc(x.id) + '">Connect</button></div>'
-      ).join('') : '<div class="empty">No servers match. Refresh the list.</div>') +
+        '<div class="title">' + esc(x.country) +
+        (x.countryShort ? ' (' + esc(x.countryShort) + ')' : '') + '</div>' +
+        '<div class="url">' + x.count + ' free servers · best ping ' + x.bestPing + ' ms</div></div>' +
+        '<button class="btn" data-vpn-country="' + esc(x.country) + '">Connect</button></div>'
+      ).join('') : '<div class="empty">No countries match. Refresh the list.</div>') +
     '</div>' +
     '<div class="group"><h2>Manual proxy</h2>' +
-    '<div class="settings-note">Your own SOCKS5 or HTTP proxy, applied to normal ' +
-    'and private windows in Vero only. This is a proxy, not a VPN.</div>' +
-    '<div class="api-key-box">' +
-    '<select id="proxy-mode">' +
+    '<div class="settings-note">Your own SOCKS5 or HTTP proxy for Vero windows only.</div>' +
+    '<div class="api-key-box"><select id="proxy-mode">' +
     ['off', 'socks5', 'http'].map((m) => '<option value="' + m + '"' +
       (proxy.mode === m ? ' selected' : '') + '>' +
       { off: 'Off', socks5: 'SOCKS5', http: 'HTTP' }[m] + '</option>').join('') +
-    '</select>' +
-    '<input type="text" id="proxy-host" placeholder="Proxy host or IP" value="' +
-    esc(proxy.host || '') + '">' +
-    '<input type="text" id="proxy-port" placeholder="Port" style="max-width:110px" value="' +
-    esc(proxy.port || '') + '">' +
-    '<button class="btn" id="proxy-apply">Apply</button></div>' +
-    '<div class="settings-note">' + (proxy.mode === 'off'
-      ? 'Proxy is off.'
-      : 'Proxy set for Vero sessions: ' + esc(proxy.mode) + '://' +
-        esc(proxy.host) + ':' + esc(proxy.port)) + '</div></div></div>';
+    '</select><input type="text" id="proxy-host" placeholder="Proxy host or IP" value="' +
+    esc(proxy.host || '') + '"><input type="text" id="proxy-port" placeholder="Port" ' +
+    'style="max-width:110px" value="' + esc(proxy.port || '') + '">' +
+    '<button class="btn" id="proxy-apply">Apply</button></div></div></div>';
   const refresh = async (force) => {
     try {
-      const r = await window.vantor.vpnServers(force);
-      vpnServersCache = r.servers; vpnStatusCache = r.status;
+      const r = await window.vantor.vpnFreeServers(force);
+      vpnCountriesCache = r.countries; vpnStatusCache = r.status;
     } catch (e) {
-      vpnServersCache = vpnServersCache || [];
-      toast('Could not load VPN Gate servers — check your connection');
+      vpnCountriesCache = vpnCountriesCache || [];
+      toast('Could not load free servers — check your connection');
     }
     const t = activeTab();
     if (t && t.internal === 'vpn') renderVpn($('page'), t);
@@ -2626,10 +2615,19 @@ function renderVpn(page, tab) {
     const t = activeTab();
     if (t && t.internal === 'vpn') renderVpn($('page'), t);
   }).catch(() => {});
-  if (vpnServersCache === null && !renderVpn._loading) {
+  if (vpnCountriesCache === null && !renderVpn._loading) {
     renderVpn._loading = true;
     refresh(false).finally(() => { renderVpn._loading = false; });
   }
+  const doConnect = async (country) => {
+    toast('Connecting…');
+    const r = await window.vantor.vpnFreeConnect(country).catch(() => null);
+    if (r && r.status) vpnStatusCache = r.status;
+    if (r && r.ok) toast('VPN connected — ' + r.status.free.country);
+    else toast((r && r.error) || 'Could not connect — try again');
+    const t = activeTab();
+    if (t && t.internal === 'vpn') renderVpn($('page'), t);
+  };
   page.querySelector('#vpn-refresh').addEventListener('click', () => refresh(true));
   const search = page.querySelector('#vpn-q');
   search.addEventListener('input', (e) => {
@@ -2637,36 +2635,23 @@ function renderVpn(page, tab) {
     const input = page.querySelector('#vpn-q'); input.focus();
     input.setSelectionRange(input.value.length, input.value.length);
   });
+  const fast = page.querySelector('#vpn-connect-fast');
+  if (fast) fast.addEventListener('click', () => doConnect(''));
   const disc = page.querySelector('#vpn-disconnect');
   if (disc) disc.addEventListener('click', async () => {
     vpnStatusCache = await window.vantor.vpnDisconnect().catch(() => vpnStatusCache);
     renderVpn(page, tab); toast('VPN disconnected');
   });
-  page.querySelectorAll('[data-vpn-connect]').forEach((el) =>
-    el.addEventListener('click', async () => {
-      const r = await window.vantor.vpnConnect(el.dataset.vpnConnect).catch(() => null);
-      if (r && r.ok) { toast('Connecting…'); }
-      else toast((r && r.error) || 'Could not start OpenVPN');
-      vpnStatusCache = await window.vantor.vpnStatus().catch(() => vpnStatusCache);
-      renderVpn(page, tab);
-    }));
-  page.querySelectorAll('[data-vpn-config]').forEach((el) =>
-    el.addEventListener('click', async () => {
-      const r = await window.vantor.vpnDownloadConfig(el.dataset.vpnConfig).catch(() => null);
-      if (r && r.ok) toast('Config saved: ' + r.path);
-      else if (r && !r.cancelled) toast(r.error || 'Could not save config');
-    }));
+  page.querySelectorAll('[data-vpn-country]').forEach((el) =>
+    el.addEventListener('click', () => doConnect(el.dataset.vpnCountry)));
   page.querySelector('#proxy-apply').addEventListener('click', async () => {
     const r = await window.vantor.proxySet({
       mode: page.querySelector('#proxy-mode').value,
       host: page.querySelector('#proxy-host').value,
       port: page.querySelector('#proxy-port').value
     }).catch(() => null);
-    if (r && r.ok) {
-      vpnStatusCache = r.status;
-      toast(r.status.proxy.mode === 'off' ? 'Proxy off' : 'Proxy set for Vero sessions');
-      renderVpn(page, tab);
-    } else toast((r && r.error) || 'Could not set proxy');
+    if (r && r.ok) { vpnStatusCache = r.status; toast('Proxy applied'); renderVpn(page, tab); }
+    else toast((r && r.error) || 'Could not set proxy');
   });
 }
 function toggleBookmark() {

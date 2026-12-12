@@ -75,4 +75,38 @@ function proxyRules(proxy) {
   return proxy.mode + '://' + proxy.host + ':' + proxy.port;
 }
 
-module.exports = { parseVpnGateCsv, publicServer, validateProxy, proxyRules };
+/* Free built-in servers: ProxyScrape free SOCKS5 list (live JSON).
+ * Keep alive, ssl-capable, decent uptime; sort fastest first. */
+function parseFreeProxies(data) {
+  const list = (data && Array.isArray(data.proxies)) ? data.proxies : [];
+  const out = [];
+  for (const x of list) {
+    if (!x || x.alive === false) continue;
+    const ip = String(x.ip || '').trim();
+    const port = Number(x.port);
+    if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(ip)) continue;
+    if (!Number.isInteger(port) || port < 1 || port > 65535) continue;
+    const d = x.ip_data || {};
+    out.push({ id: ip + ':' + port, ip, port,
+      country: String(d.country || 'Unknown'),
+      countryShort: String(d.countryCode || ''),
+      city: String(d.city || ''),
+      ping: Math.round(Number(x.timeout) || 0),
+      uptime: Math.round(Number(x.uptime) || 0),
+      anonymity: String(x.anonymity || '') });
+  }
+  out.sort((a, b) => (a.ping || 9999) - (b.ping || 9999));
+  return out;
+}
+function groupByCountry(servers) {
+  const map = new Map();
+  for (const s of servers || []) {
+    if (!map.has(s.country)) map.set(s.country,
+      { country: s.country, countryShort: s.countryShort, count: 0, bestPing: s.ping });
+    const g = map.get(s.country);
+    g.count++; if (s.ping && s.ping < g.bestPing) g.bestPing = s.ping;
+  }
+  return [...map.values()].sort((a, b) => a.bestPing - b.bestPing);
+}
+module.exports = { parseVpnGateCsv, publicServer, validateProxy, proxyRules,
+  parseFreeProxies, groupByCountry };

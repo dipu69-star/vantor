@@ -46,6 +46,8 @@ contextBridge.exposeInMainWorld('vantor', {
   vpnServers: (force) => ipcRenderer.invoke('vpn-servers', !!force),
   vpnConnect: (id) => ipcRenderer.invoke('vpn-connect', id),
   vpnDisconnect: () => ipcRenderer.invoke('vpn-disconnect'),
+  vpnFreeServers: (force) => ipcRenderer.invoke('vpn-free-servers', !!force),
+  vpnFreeConnect: (country) => ipcRenderer.invoke('vpn-free-connect', country || ''),
   vpnDownloadConfig: (id) => ipcRenderer.invoke('vpn-download-config', id),
   proxySet: (input) => ipcRenderer.invoke('proxy-set', input),
   onVpnStatus: (fn) => ipcRenderer.on('vpn-status', (e, data) => fn(data)),

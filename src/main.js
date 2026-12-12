@@ -2324,6 +2324,8 @@ let vpnProc = null;
 let vpnConfigPath = '';
 let vpnState = { state: 'disconnected', serverId: '', country: '',
   hostName: '', logTail: [], error: '' };
+let freeState = { state: 'disconnected', country: '', countryShort: '', ip: '', ping: 0, error: '' };
+let freeServers = []; let freeFetchedAt = 0;
 function broadcastVpn() {
   for (const r of windows.values()) {
     if (!r.win.isDestroyed()) {
@@ -2351,7 +2353,7 @@ function findOpenVpn() {
 function vpnStatus() {
   const bin = findOpenVpn();
   return { openvpnFound: !!bin, openvpnPath: bin,
-    connection: { ...vpnState }, proxy: store.proxy,
+    connection: { ...vpnState }, proxy: store.proxy, free: { ...freeState },
     serverCount: vpnServers.length, fetchedAt: vpnFetchedAt };
 }
 async function fetchVpnServers(force) {
@@ -2453,7 +2455,9 @@ ipcMain.handle('vpn-connect', async (e, serverId) => {
   });
   return { ok: true, status: vpnStatus() };
 });
-ipcMain.handle('vpn-disconnect', () => { stopVpn(); return vpnStatus(); });
+ipcMain.handle('vpn-disconnect', () => { stopVpn(); freeProxy = null;
+  freeState = { state: 'disconnected', country: '', countryShort: '', ip: '', ping: 0, error: '' };
+  applyProxyAll(); broadcastVpn(); return vpnStatus(); });
 ipcMain.handle('vpn-download-config', async (e, serverId) => {
   const server = vpnServers.find((x) => x.id === serverId);
   if (!server) return { ok: false, error: 'Refresh the server list first.' };
@@ -2469,9 +2473,10 @@ ipcMain.handle('vpn-download-config', async (e, serverId) => {
     Buffer.from(server.configBase64, 'base64').toString('utf8'));
   return { ok: true, path: picked.filePath };
 });
+let freeProxy = null; // {mode:'socks5',host,port,country,ip} when built-in VPN on
 function applyProxyTo(ses) {
   try {
-    const rules = vpnData.proxyRules(store.proxy);
+    const rules = vpnData.proxyRules(freeProxy || store.proxy);
     const cfg = rules
       ? { proxyRules: rules, proxyBypassRules: '<local>' }
       : { mode: 'direct' };
@@ -2486,6 +2491,68 @@ function applyProxyAll() {
     if (r.isPrivate && r.partition) applyProxyTo(session.fromPartition(r.partition));
   }
 }
+
+/* ---- Built-in free VPN (Brave-style, one tap, nothing to install) ----
+ * Live free SOCKS5 servers (ProxyScrape). Connect tries servers in
+ * turn, routes Vero sessions (normal + private) through the server,
+ * and only reports Connected after an IP check through the tunnel
+ * proves traffic exits at a different IP. Browser traffic only —
+ * not system-wide; the UI says so honestly. */
+const FREE_VPN_URL = 'https://api.proxyscrape.com/v4/free-proxy-list/get' +
+  '?request=display_proxies&protocol=socks5&proxy_format=protocolipport&format=json';
+async function fetchFreeServers(force) {
+  if (!force && freeServers.length && Date.now() - freeFetchedAt < 10 * 60 * 1000) return freeServers;
+  const res = await fetchWithTimeout(FREE_VPN_URL,
+    { headers: { 'User-Agent': 'Vero/' + app.getVersion(), Accept: 'application/json' } }, 30000);
+  if (!res.ok) throw new Error('Free server list failed (HTTP ' + res.status + ')');
+  const parsed = vpnData.parseFreeProxies(await res.json());
+  if (!parsed.length) throw new Error('No free servers available right now.');
+  freeServers = parsed; freeFetchedAt = Date.now();
+  return freeServers;
+}
+async function currentIp() {
+  const res = await fetchWithTimeout('https://api.ipify.org?format=json', {}, 10000);
+  if (!res.ok) throw new Error('IP check failed');
+  const j = await res.json();
+  return String(j.ip || '');
+}
+ipcMain.handle('vpn-free-servers', async (e, force) => {
+  const list = await fetchFreeServers(!!force);
+  return { countries: vpnData.groupByCountry(list), total: list.length,
+    fetchedAt: freeFetchedAt, status: vpnStatus() };
+});
+ipcMain.handle('vpn-free-connect', async (e, country) => {
+  let list;
+  try { list = await fetchFreeServers(false); }
+  catch (err) { return { ok: false, error: String(err.message || err) }; }
+  const pool = (country ? list.filter((x) => x.country === country) : list)
+    .filter((x) => x.uptime >= 50).slice(0, 10);
+  const candidates = pool.length ? pool : list.slice(0, 10);
+  let baseline = '';
+  try { baseline = await currentIp(); } catch (err) { /* proceed */ }
+  freeState = { state: 'connecting', country: country || '', countryShort: '', ip: '', ping: 0, error: '' };
+  broadcastVpn();
+  for (const srv of candidates) {
+    freeProxy = { mode: 'socks5', host: srv.ip, port: srv.port };
+    applyProxyAll();
+    // give Chromium a moment to pick up the new proxy
+    await new Promise((r) => setTimeout(r, 600));
+    try {
+      const ip = await currentIp();
+      if (ip && ip !== baseline) {
+        freeState = { state: 'connected', country: srv.country,
+          countryShort: srv.countryShort, ip, ping: srv.ping, error: '' };
+        broadcastVpn();
+        return { ok: true, status: vpnStatus() };
+      }
+    } catch (err) { /* dead server, try next */ }
+  }
+  freeProxy = null; applyProxyAll();
+  freeState = { state: 'failed', country: country || '', countryShort: '', ip: '', ping: 0,
+    error: 'Free servers did not respond. Tap Connect again or pick another country.' };
+  broadcastVpn();
+  return { ok: false, error: freeState.error, status: vpnStatus() };
+});
 ipcMain.handle('proxy-set', async (e, input) => {
   const v = vpnData.validateProxy(input || {});
   if (!v.ok) return { ok: false, error: v.error };
