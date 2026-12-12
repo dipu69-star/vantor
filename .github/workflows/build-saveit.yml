@@ -1,0 +1,52 @@
+name: Build SaveIt APK
+on:
+  workflow_dispatch:
+  push:
+    paths: ['saveit-clean/**', '.github/workflows/build-saveit.yml']
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: saveit-clean
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '9.3.1'
+      - name: Generate binary assets
+        run: |
+          pip install -q pillow
+          python3 - <<'PY'
+          from PIL import Image, ImageDraw
+          import os
+          for d,s in [('mdpi',48),('hdpi',72),('xhdpi',96),('xxhdpi',144),('xxxhdpi',192)]:
+              os.makedirs(f'app/src/main/res/mipmap-{d}',exist_ok=True)
+              for n in ['ic_launcher.png','ic_launcher_round.png']:
+                  im=Image.new('RGB',(s,s),(63,43,150)); dr=ImageDraw.Draw(im)
+                  dr.ellipse([s*0.2,s*0.2,s*0.8,s*0.8],fill=(0,212,255))
+                  im.save(f'app/src/main/res/mipmap-{d}/{n}')
+          im=Image.new('RGB',(512,512),(63,43,150)); ImageDraw.Draw(im).ellipse([100,100,412,412],fill=(0,212,255))
+          im.save('app/src/main/res/drawable/app_icon_saveit_clean.png')
+          for n,c in [('img_onboard_paste_1797048149007.jpg',(63,43,150)),('img_onboard_formats_1797048149762.jpg',(20,80,160)),('img_onboard_library_1797048150350.jpg',(0,140,180))]:
+              im=Image.new('RGB',(800,600),c); ImageDraw.Draw(im).ellipse([250,150,550,450],fill=(0,212,255))
+              im.save(f'app/src/main/res/drawable/{n}')
+          PY
+          mkdir -p app/src/main/res/font
+          curl -sL -o app/src/main/res/font/plus_jakarta_sans.ttf "https://github.com/google/fonts/raw/main/ofl/plusjakartasans/PlusJakartaSans%5Bwght%5D.ttf"
+          curl -sL -o app/src/main/res/font/jetbrains_mono.ttf "https://github.com/google/fonts/raw/main/ofl/jetbrainsmono/JetBrainsMono%5Bwght%5D.ttf"
+          echo "GEMINI_API_KEY=" > .env
+      - name: Build debug APK
+        run: gradle assembleDebug --console=plain
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk SaveIt.apk
+          gh release create saveit-v1.0 SaveIt.apk --title "SaveIt 1.0" --notes "SaveIt direct-link download manager" || gh release upload saveit-v1.0 SaveIt.apk --clobber
