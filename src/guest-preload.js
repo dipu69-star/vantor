@@ -1,8 +1,8 @@
 'use strict';
 /*
- * VANTOR guest preload — runs in EVERY frame of every tab (main frame
+ * Vero guest preload — runs in EVERY frame of every tab (main frame
  * and iframes, where most embed players live), in an isolated world
- * the page cannot reach. It shows the floating "Download this video"
+ * the page cannot reach. It shows the floating "Download HD"
  * pill over <video>/<audio> elements that have a direct media file
  * source, and reports clicks to the browser chrome via
  * ipcRenderer.sendToHost with a per-frame validation token the page
@@ -26,27 +26,47 @@ let cfg = null; // {enabled, accent, private, topBlocked} from main
 const token = Math.random().toString(36).slice(2) +
   Math.random().toString(36).slice(2) + Date.now().toString(36);
 
+function qualityOf(u, label) {
+  const s = ((label || '') + ' ' + u).toLowerCase();
+  let m = s.match(/(?:^|[^0-9])(2160|1440|1080|720|576|480|360|240)\s*p(?:[^a-z0-9]|$)/);
+  if (m) return Number(m[1]);
+  m = s.match(/[_\-./ ](2160|1440|1080|720|480|360|240)(?:[_\-./ ]|$)/);
+  if (m) return Number(m[1]);
+  if (/fhd|full[\s_-]?hd/.test(s)) return 1080;
+  if (/(?:^|[^a-z])hd(?:[^a-z]|$)/.test(s)) return 720;
+  return 0;
+}
 function mediaUrl(v) {
-  const cands = [v.currentSrc, v.src,
-    v.getAttribute && v.getAttribute('data-src')];
+  const cands = [];
+  const push = (raw, label) => {
+    let u = raw || '';
+    if (!u) return;
+    try { u = new URL(u, location.href).toString(); } catch (e) { return; }
+    if (!/^https?:\/\//i.test(u)) return;
+    if (/\.(m3u8|mpd)(\?|$)/i.test(u)) return;
+    if (!EXT.test(u)) return;
+    let uh = '';
+    try { uh = new URL(u).hostname.toLowerCase(); } catch (e) { return; }
+    if (hostBlocked(uh)) return;
+    if (!cands.some((c) => c.url === u)) cands.push({ url: u, q: qualityOf(u, label) });
+  };
+  push(v.currentSrc, v.videoHeight ? v.videoHeight + 'p' : '');
+  push(v.src, '');
+  push(v.getAttribute && v.getAttribute('data-src'), '');
   const sources = v.querySelectorAll ? v.querySelectorAll('source') : [];
   for (let i = 0; i < sources.length; i++) {
-    cands.push(sources[i].src);
-    cands.push(sources[i].getAttribute && sources[i].getAttribute('data-src'));
+    const label = (sources[i].getAttribute('label') || '') + ' ' +
+      (sources[i].getAttribute('data-quality') || '') + ' ' +
+      (sources[i].getAttribute('data-height') || '');
+    push(sources[i].src, label);
+    push(sources[i].getAttribute && sources[i].getAttribute('data-src'), label);
   }
-  for (const raw of cands) {
-    let u = raw || '';
-    if (!u) continue;
-    try { u = new URL(u, location.href).toString(); } catch (e) { continue; }
-    if (!/^https?:\/\//i.test(u)) continue;
-    if (/\.(m3u8|mpd)(\?|$)/i.test(u)) continue;
-    if (!EXT.test(u)) continue;
-    let uh = '';
-    try { uh = new URL(u).hostname.toLowerCase(); } catch (e) { continue; }
-    if (hostBlocked(uh)) continue;
-    return u;
-  }
-  return '';
+  if (!cands.length) return '';
+  // Best quality up to 1080p, automatically — no quality menu.
+  const tier = (c) => (c.q >= 720 && c.q <= 1080) ? 0 : (!c.q ? 1 : (c.q < 720 ? 2 : 3));
+  cands.sort((a, b) => tier(a) - tier(b) ||
+    (tier(a) === 3 ? a.q - b.q : b.q - a.q));
+  return cands[0].url;
 }
 
 function init() {
@@ -75,8 +95,8 @@ function init() {
       'justify-content:center;border-radius:4px;color:#9fb2c8;font-size:14px}' +
       '.x:hover{background:rgba(255,255,255,.14);color:#fff}' +
       '</style>' +
-      '<div class="pill" role="button" title="Download this video file">' +
-      '<span class="play"></span><span class="label">Download this video</span>' +
+      '<div class="pill" role="button" title="Download HD — best quality up to 1080p">' +
+      '<span class="play"></span><span class="label">Download HD</span>' +
       '<span class="x" title="Hide">&times;</span></div>';
     const pill = shadow.querySelector('.pill');
     const label = shadow.querySelector('.label');
@@ -105,7 +125,7 @@ function init() {
       if (!url || dismissed.get(v) === url) return;
       current = v;
       label.textContent = v.tagName === 'AUDIO'
-        ? 'Download this audio' : 'Download this video';
+        ? 'Download audio' : 'Download HD';
       place();
     }
     function hide() {

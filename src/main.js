@@ -8,6 +8,7 @@
 const { app, BrowserWindow, session, ipcMain, shell, dialog, clipboard, net, safeStorage, webContents } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const { pickBest } = require('./quality');
 const https = require('https');
 const http = require('http');
 const crypto = require('crypto');
@@ -615,7 +616,7 @@ function notifyMedia(guestId) {
         target.webContents.send('media-detected', {
           webContentsId: guestId,
           items: (mediaByContents.get(guestId) || [])
-            .map((m) => ({ url: m.url, filename: m.filename }))
+            .map((m) => ({ url: m.url, filename: m.filename, size: m.size || 0 }))
         });
       } catch (e) { /* window gone */ }
     }
@@ -681,7 +682,7 @@ function sniffMedia(details) {
     const list = mediaByContents.get(guestId) || [];
     const existing = list.findIndex((m) => m.url === details.url);
     if (existing >= 0) list.splice(existing, 1);
-    list.unshift({ url: details.url, filename, time: Date.now() });
+    list.unshift({ url: details.url, filename, size: totalBytes, time: Date.now() });
     mediaByContents.set(guestId, list.slice(0, 20));
     notifyMedia(guestId);
   } catch (e) { crashLog('sniffMedia', e); }
@@ -1291,6 +1292,9 @@ async function handleSubframeDownload(contents, data) {
     if (!/\.(mp4|webm|mkv|mov|avi|mp3|m4a|ogg|wav|flac)(\?|$)/i.test(url)) return;
     // Anti-forgery gate: only files this tab really loaded as media.
     const sniffed = mediaByContents.get(contents.id) || [];
+    // Download HD: same video, best quality up to 1080p, one click.
+    const best = pickBest(sniffed, url);
+    const dlUrl = best ? best.url : url;
     const owner = windowForGuest(contents.id);
     if (!sniffed.some((m) => m.url === url)) {
       if (owner) {
@@ -1303,12 +1307,12 @@ async function handleSubframeDownload(contents, data) {
     }
     let cookie = '';
     try {
-      const cookies = await contents.session.cookies.get({ url });
+      const cookies = await contents.session.cookies.get({ url: dlUrl });
       cookie = cookies.map((c) => c.name + '=' + c.value).join('; ');
     } catch (e) { /* proceed without cookies */ }
     const rec = recordForGuest(contents.id);
     const started = await dlStart({
-      url, referer: contents.getURL(), cookie,
+      url: dlUrl, referer: contents.getURL(), cookie,
       isPrivate: cfg.private, ownerId: rec ? rec.win.webContents.id : null
     });
     if (owner) {

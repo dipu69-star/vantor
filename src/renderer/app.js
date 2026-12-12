@@ -267,7 +267,7 @@ function wireWebview(tab, wv) {
     if (!settings().videoDownloadButton) return;
     if (isStreamingHost(hostOf(tab.url))) return;
     if (!isDirectMediaUrl(data.url)) return;
-    startMediaDownload(tab, data.url);
+    downloadVideo(tab, data.url);
   });
   wv.addEventListener('did-start-loading', () => { tab.loading = true; tab.blocked = 0; scheduleChrome(); });
   wv.addEventListener('did-stop-loading', () => { tab.loading = false; scheduleChrome(); });
@@ -433,7 +433,7 @@ function syncChrome() {
     const n = (!tab.internal && tab.detectedMedia) ? tab.detectedMedia.length : 0;
     mediaBtn.classList.toggle('hidden', !n);
     const mb = $('media-badge');
-    if (mb) { mb.textContent = n > 9 ? '9+' : String(n); mb.classList.toggle('hidden', n < 2); }
+    if (mb) mb.classList.add('hidden'); // one Download HD button, no counts/menus
   }
   const starred = S.bookmarks.some((b) => b.url === tab.url);
   $('bookmark-star').innerHTML = starred ? '&#9733;' : '&#9734;';
@@ -820,7 +820,7 @@ function buildMoreTools(panel) {
   menuRow(panel, '&#128247;', 'Screenshot', '', () => screenshot(tab));
   menuRow(panel, '&#9638;', 'QR code', '', () => qrCode(tab));
   menuRow(panel, '&#128250;', 'Picture-in-picture', '', () => pictureInPicture(tab));
-  menuRow(panel, '&#11015;', 'Download video', '', () => downloadVideo(tab));
+  menuRow(panel, '&#11015;', 'Download HD', '', () => downloadVideo(tab));
   menuRow(panel, '&#127760;', 'Translate', '', () => translatePage(tab));
   menuRow(panel, '&#9707;', tab.splitWith ? 'Close split view' : 'Split view', '', () => toggleSplit(tab));
   menuRow(panel, '&#128269;', 'Search tabs', 'Ctrl+Shift+A', () => tabSearch());
@@ -851,7 +851,7 @@ function showContextMenu(tab, params) {
   }
   if ((params.mediaType === 'video' || params.mediaType === 'audio') && params.srcURL &&
       isDetectedMediaUrl(params.srcURL) && !isStreamingHost(hostOf(tab.url))) {
-    menuRow(panel, '&#11015;', 'Download video', '', () => startMediaDownload(tab, params.srcURL));
+    menuRow(panel, '&#11015;', 'Download HD', '', () => downloadVideo(tab, params.srcURL));
   }
   if (params.selectionText) {
     menuRow(panel, '&#128203;', 'Copy', '', () => {
@@ -2079,7 +2079,7 @@ function renderSettings(page, tab) {
         '<button class="btn ghost" id="import-bookmarks">Import</button>') +
       setRow('Sidebar', 'Quick tools and notes', switchHtml('sidebar')) +
       setRow('Force dark mode for web pages', '', switchHtml('forceDarkPages')) +
-      setRow('Show download button on videos', '', switchHtml('videoDownloadButton')) +
+      setRow('Show Download HD button on videos', '', switchHtml('videoDownloadButton')) +
       setRow('Hardware acceleration', 'Restart to apply', switchHtml('hardwareAcceleration')) +
     '</div>' +
     '<div class="group"><h2>Ad &amp; tracker blocking</h2>' +
@@ -3118,7 +3118,9 @@ async function startMediaDownload(tab, url, filename) {
 /* The floating IDM-style "Download this video" button now lives in
  * src/guest-preload.js, which runs in every frame (iframes included)
  * and reports clicks over ipc-message with a per-frame token. */
-async function downloadVideo(tab) {
+/* One click, no options: automatically download the best quality
+ * up to 1080p (1080, else 720, else 480, whichever exists). */
+async function downloadVideo(tab, clickedUrl) {
   if (!tab.webview || tab.internal) { toast('Open a page with a video first'); return; }
   if (isStreamingHost(hostOf(tab.url))) {
     toast('Video download is not available on streaming sites');
@@ -3129,42 +3131,46 @@ async function downloadVideo(tab) {
     found = await tab.webview.executeJavaScript(`(function(){
       var out=[];
       document.querySelectorAll('video,audio').forEach(function(v){
-        if(v.currentSrc)out.push(v.currentSrc);
-        if(v.src)out.push(v.src);
-        v.querySelectorAll('source').forEach(function(s){if(s.src)out.push(s.src);});
+        var h=v.videoHeight||0, playing=!v.paused&&!v.ended;
+        if(v.currentSrc)out.push({url:v.currentSrc,height:h,playing:playing});
+        if(v.src)out.push({url:v.src,height:h,playing:playing});
+        v.querySelectorAll('source').forEach(function(s){
+          if(s.src)out.push({url:s.src,playing:playing,
+            label:(s.getAttribute('label')||s.getAttribute('title')||'')+' '+
+              (s.getAttribute('data-quality')||s.getAttribute('data-height')||'')});
+        });
       });
       document.querySelectorAll('a[href]').forEach(function(a){
-        if(/\\.(mp4|webm|mkv|mov|mp3|m4a|ogg|wav)(\\?|$)/i.test(a.href))out.push(a.href);
+        if(/\\.(mp4|webm|mkv|mov|mp3|m4a|ogg|wav)(\\?|$)/i.test(a.href))
+          out.push({url:a.href,label:a.textContent||''});
       });
-      return [...new Set(out)];
+      return out;
     })()`);
   } catch (e) { /* ignore */ }
   const items = [];
-  for (const u of (found || []).filter(isDirectMediaUrl)) {
-    let name = '';
-    try { name = decodeURIComponent(u.split('/').pop().split('?')[0] || ''); } catch (e) { name = ''; }
-    items.push({ url: u, filename: name });
-  }
-  // Plus whatever the network sniffer saw (iframe players, JS-loaded
-  // files that never appear as a DOM source, extension-less files the
-  // server labelled video/audio).
-  for (const m of tab.detectedMedia || []) {
-    if (isDetectedMediaUrl(m.url) && !items.some((x) => x.url === m.url)) {
-      items.push({ url: m.url, filename: m.filename || '' });
+  const seen = new Set();
+  const add = (m) => {
+    if (!m || !m.url || seen.has(m.url)) return;
+    seen.add(m.url);
+    let name = m.filename || '';
+    if (!name) {
+      try { name = decodeURIComponent(m.url.split('/').pop().split('?')[0] || ''); }
+      catch (e) { name = ''; }
     }
-  }
+    items.push({ ...m, filename: name });
+  };
+  for (const m of found || []) if (isDirectMediaUrl(m.url)) add(m);
+  // Plus whatever the network sniffer saw (iframe players, JS-loaded
+  // files, extension-less files the server labelled video/audio).
+  for (const m of tab.detectedMedia || []) if (isDetectedMediaUrl(m.url)) add(m);
+  if (clickedUrl && isDetectedMediaUrl(clickedUrl)) add({ url: clickedUrl });
   if (!items.length) { toast('No direct video file found on this page'); return; }
-  if (items.length === 1) { startMediaDownload(tab, items[0].url, items[0].filename); return; }
-  openModal('Download video',
-    items.map((m, i) => '<div class="list-row" data-media="' + i + '">' +
-      '<div class="grow"><div class="title">' +
-      esc(m.filename || m.url) + '</div>' +
-      '<div class="url">' + esc(m.url) + '</div></div></div>').join(''),
-    () => true, 'Close');
-  document.querySelectorAll('[data-media]').forEach((el) =>
-    el.addEventListener('click', () => {
-      $('modal-root').innerHTML = '';
-      const m = items[Number(el.dataset.media)];
-      startMediaDownload(tab, m.url, m.filename);
-    }));
+  const best = window.VeroQuality.pickBest(items, clickedUrl || '');
+  if (!best) { toast('No direct video file found on this page'); return; }
+  const res = await window.vantor.downloadStart({
+    url: best.url, filename: best.filename || '',
+    referer: tab.url, privateTab: !!tab.private
+  }).catch(() => null);
+  toast(res ? 'Downloading ' + best.qualityLabel + ' — see Downloads'
+            : 'That file cannot be downloaded directly');
 }
