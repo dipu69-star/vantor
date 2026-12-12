@@ -1638,7 +1638,7 @@ function wireSearchKeySettings(page, tab) {
     if (!status.isConnected) return;
     const mine = st && st.providers ? st.providers[provider] : null;
     status.textContent = extra || (mine && mine.builtIn
-      ? 'Built-in key active — full results on, no setup needed. ' +
+      ? 'Built-in search active — full results on, no setup needed. ' +
         'Paste your own key to use it instead.'
       : mine && mine.hasKey
         ? (mine.stored ? 'Your key saved (encrypted on this PC). Full results on.'
@@ -1690,7 +1690,7 @@ function wireSearchKeySettings(page, tab) {
     const r = await window.vantor.searchKeyClear(provider).catch(() => null);
     input.value = '';
     show(r && r.ok ? r : null);
-    toast(provider === 'tavily' ? 'Your key removed — built-in key active' : 'API key removed');
+    toast(provider === 'tavily' ? 'Your key removed — built-in search active' : 'API key removed');
   });
 }
 function renderSettings(page, tab) {
