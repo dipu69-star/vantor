@@ -6,7 +6,7 @@
   "sizeBytes": 259881,
   "notes": "Search now goes through the Vero server \u2014 faster, safer, and no key inside the app. Everything else stays the same.",
   "force": false,
-  "pcVersion": "1.5.3",
+  "pcVersion": "1.5.4",
   "pcUrl": "https://github.com/dipu69-star/vantor/releases/download/v1.0.0-pc/VANTOR-Setup.exe",
-  "pcNotes": "Brave-style menus, bookmarks and reading list, in-browser Downloads folder, video download from any page, and free VPN server list."
+  "pcNotes": "Built-in free VPN: one-tap connect to free servers in 40+ countries, nothing to install, IP verified before Connected shows."
 }
