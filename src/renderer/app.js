@@ -74,8 +74,11 @@ function persist() {
 function persistNow() {
   clearTimeout(persistTimer); persistTimer = null;
   if (!S || IS_PRIVATE_WINDOW) return; // private windows write nothing
-  S.sessionTabs = tabs.filter((t) => !t.private && !t.internal).map((t) => t.url);
-  try { window.vantor.saveState(S); } catch (e) { /* main gone */ }
+  S.sessionTabs = tabs.filter((t) => !t.private && !t.internal && /^https?:/.test(t.url)).map((t) => t.url);
+  // Private-tab downloads show live in the list but must never be
+  // persisted — ship a copy without them.
+  const copy = { ...S, downloads: (S.downloads || []).filter((d) => !d.isPrivate) };
+  try { window.vantor.saveState(copy); } catch (e) { /* main gone */ }
 }
 window.addEventListener('beforeunload', persistNow);
 
@@ -352,7 +355,7 @@ function navigate(tab, input, replace) {
     }
     tab.title = { home: 'New tab', search: 'Vero Search',
       results: (tab.searchQuery ? tab.searchQuery + ' — Vero Search' : 'Vero Search'),
-      bookmarks: 'Bookmarks',
+      bookmarks: 'Bookmarks', 'reading-list': 'Reading list', vpn: 'VPN',
       history: 'History', downloads: 'Downloads', settings: 'Settings' }[tab.internal] || 'Vero';
     if (tab.id === activeId) renderPage();
   } else {
@@ -620,27 +623,175 @@ function openSettingsSection(tab, section) {
   renderedPageKey = '';
   navigate(tab, 'vantor://settings');
 }
+function menuSep(panel) {
+  const d = document.createElement('div');
+  d.className = 'menu-sep';
+  panel.appendChild(d);
+}
+function submenu(panel, build) {
+  const p = $('menu-panel');
+  build(p);
+  p.classList.remove('hidden');
+}
 function buildMenu(panel) {
   const tab = activeTab();
   panel.innerHTML = '';
   menuRow(panel, '&#43;', 'New tab', 'Ctrl+T', () => newTab());
+  menuRow(panel, '&#10697;', 'New window', 'Ctrl+N',
+    () => window.vantor.openNormalWindow());
   menuRow(panel, '&#128374;', 'New private window', 'Ctrl+Shift+N',
     () => window.vantor.openPrivateWindow());
-  if (IS_PRIVATE_WINDOW) {
-    menuRow(panel, '&#10697;', 'New normal window', '', () => window.vantor.openNormalWindow());
-  }
-  menuRow(panel, '&#128269;', 'Vero Search', '', () => navigate(tab, 'vantor://search'));
-  menuRow(panel, '&#9734;', 'Bookmarks', 'Ctrl+Shift+O', () => navigate(tab, 'vantor://bookmarks'));
+  menuSep(panel);
   menuRow(panel, '&#128337;', 'History', 'Ctrl+H', () => navigate(tab, 'vantor://history'));
+  menuRow(panel, '&#9734;', 'Bookmarks and lists', '', () =>
+    submenu(panel, buildBookmarksMenu));
   menuRow(panel, '&#11015;', 'Downloads', 'Ctrl+J', () => navigate(tab, 'vantor://downloads'));
   menuRow(panel, '&#129513;', 'Extensions', '', () => openSettingsSection(tab, 'extensions'));
-  menuRow(panel, '&#8635;', 'Sync', '', () => openSettingsSection(tab, 'sync'));
-  menuRow(panel, '&#8943;', 'More tools', '', () => {
-    const p = $('menu-panel');
-    buildMoreTools(p);
-    p.classList.remove('hidden');
-  });
+  menuRow(panel, '&#128737;', 'VPN', '', () => navigate(tab, 'vantor://vpn'));
+  menuSep(panel);
+  menuRow(panel, '&#128465;', 'Delete browsing data', 'Ctrl+Shift+Delete',
+    () => openDeleteBrowsingData());
+  menuSep(panel);
+  const zoomRow = document.createElement('div');
+  zoomRow.className = 'menu-zoom';
+  zoomRow.innerHTML = '<span>Zoom</span><span class="zoom-ctl">' +
+    '<button class="icon-btn small" data-z="-" title="Zoom out (Ctrl+-)">&minus;</button>' +
+    '<button class="zoom-pct" data-z="0" title="Reset zoom (Ctrl+0)">' +
+    Math.round(tab.zoom * 100) + '%</button>' +
+    '<button class="icon-btn small" data-z="+" title="Zoom in (Ctrl++)">+</button></span>';
+  zoomRow.querySelectorAll('[data-z]').forEach((b) => b.addEventListener('click', () => {
+    if (b.dataset.z === '+') setZoom(tab, tab.zoom + 0.1);
+    else if (b.dataset.z === '-') setZoom(tab, tab.zoom - 0.1);
+    else setZoom(tab, 1);
+    zoomRow.querySelector('.zoom-pct').textContent = Math.round(tab.zoom * 100) + '%';
+  }));
+  panel.appendChild(zoomRow);
+  menuRow(panel, '&#128424;', 'Print', 'Ctrl+P', () => printTab(tab));
+  menuRow(panel, '&#128269;', 'Find', 'Ctrl+F', () => openFind());
+  menuSep(panel);
+  menuRow(panel, '&#128269;', 'Vero Search', '', () => navigate(tab, 'vantor://search'));
+  menuRow(panel, '&#8943;', 'More tools', '', () => submenu(panel, buildMoreTools));
   menuRow(panel, '&#9881;', 'Settings', '', () => navigate(tab, 'vantor://settings'));
+}
+function buildBookmarksMenu(panel) {
+  const tab = activeTab();
+  panel.innerHTML = '';
+  menuRow(panel, '&#8592;', 'Back', '', () => submenu(panel, buildMenu));
+  menuSep(panel);
+  menuRow(panel, '&#9734;', 'Bookmark this tab', 'Ctrl+D', () => toggleBookmark());
+  menuRow(panel, '&#9733;', 'Bookmark all tabs', 'Ctrl+Shift+D', () => bookmarkAllTabs());
+  menuRow(panel, settings().bookmarkBar ? '&#10003;' : '&#8203;',
+    'Show bookmarks bar', 'Ctrl+Shift+B', () => {
+      settings().bookmarkBar = !settings().bookmarkBar; persist(); syncChrome();
+    });
+  menuSep(panel);
+  menuRow(panel, '&#9776;', 'Bookmarks side panel', '', () => openSidePanel('bookmarks'));
+  menuRow(panel, '&#128193;', 'Bookmark manager', 'Ctrl+Shift+O',
+    () => navigate(tab, 'vantor://bookmarks'));
+  menuRow(panel, '&#128214;', 'Reading list', '', () => navigate(tab, 'vantor://reading-list'));
+  menuRow(panel, '&#43;', 'Add tab to reading list', '', () => addToReadingList(tab));
+  menuRow(panel, '&#128229;', 'Import bookmarks and settings', '', () => importBookmarks());
+  if (S.folders.length || S.bookmarks.length) {
+    menuSep(panel);
+    const head = document.createElement('div');
+    head.className = 'menu-head';
+    head.textContent = 'Folders';
+    panel.appendChild(head);
+    const noFolder = S.bookmarks.filter((b) => !b.folder).length;
+    if (noFolder) {
+      menuRow(panel, '&#9733;', 'Bookmarks (' + noFolder + ')', '', () =>
+        submenu(panel, (p) => buildFolderMenu(p, '')));
+    }
+    for (const folder of S.folders) {
+      const n = S.bookmarks.filter((b) => b.folder === folder).length;
+      menuRow(panel, '&#128193;', folder + ' (' + n + ')', '', () =>
+        submenu(panel, (p) => buildFolderMenu(p, folder)));
+    }
+  }
+}
+function buildFolderMenu(panel, folder) {
+  const tab = activeTab();
+  const items = S.bookmarks.filter((b) => (b.folder || '') === folder);
+  panel.innerHTML = '';
+  menuRow(panel, '&#8592;', 'Back', '', () => submenu(panel, buildBookmarksMenu));
+  menuSep(panel);
+  if (items.length) {
+    menuRow(panel, '&#8599;', 'Open all (' + items.length + ')', '', () => {
+      items.forEach((b, i) => {
+        if (i === 0) navigate(tab, b.url);
+        else newTab({ url: b.url, activate: false });
+      });
+    });
+    menuSep(panel);
+    for (const b of items.slice(0, 30)) {
+      menuRow(panel, '&#9733;', b.title, '', () => navigate(tab, b.url));
+    }
+  } else {
+    menuRow(panel, '&#128193;', 'No bookmarks in this folder', '', () => {});
+  }
+  menuSep(panel);
+  menuRow(panel, '&#128193;', 'Open in bookmark manager', '', () => {
+    renderBookmarks._folder = folder || 'All';
+    navigate(tab, 'vantor://bookmarks');
+  });
+}
+function printTab(tab) {
+  if (!tab) return;
+  if (tab.internal || !tab.webview) { window.print(); return; }
+  try { tab.webview.print(); } catch (e) { toast('Print is not available here'); }
+}
+function openSidePanel(which) {
+  if (!settings().sidebar) { settings().sidebar = true; persist(); }
+  syncChrome();
+  renderSidebar(which);
+}
+function openDeleteBrowsingData() {
+  openModal('Delete browsing data',
+    '<label>Time range (history)</label><select id="cd-range">' +
+    '<option value="3600000">Last hour</option><option value="86400000">Last 24 hours</option>' +
+    '<option value="604800000">Last 7 days</option><option value="0" selected>All time</option></select>' +
+    '<div id="cd-opts"></div>', async (root) => {
+      const range = Number(root.querySelector('#cd-range').value);
+      const opts = {};
+      root.querySelectorAll('[data-cd]').forEach((el) => { opts[el.dataset.cd] = el.classList.contains('on'); });
+      if (opts.history) {
+        S.history = range ? S.history.filter((h) => Date.now() - h.time > range) : [];
+        S.searchHistory = [];
+      }
+      if (opts.downloads) {
+        S.downloads = S.downloads.filter((d) => d.state === 'progressing');
+        window.vantor.downloadsClearCompleted();
+        managerDownloads = managerDownloads.filter((d) => d.state === 'downloading');
+      }
+      await window.vantor.clearData({ cookies: !!opts.cookies, cache: !!opts.cache, siteData: !!opts.siteData });
+      persist(); toast('Browsing data deleted');
+      const t = activeTab();
+      if (t && (t.internal === 'history' || t.internal === 'downloads')) renderPage();
+    }, 'Delete');
+  const box = document.querySelector('#cd-opts');
+  for (const [key, label] of [['history', 'Browsing history'], ['cookies', 'Cookies'],
+      ['cache', 'Cached files'], ['siteData', 'Site data'],
+      ['downloads', 'Download history (files stay)']]) {
+    const row = toggleRow(label, '', true, () => {});
+    row.querySelector('.switch').dataset.cd = key;
+    box.appendChild(row);
+  }
+}
+async function importBookmarks() {
+  if (IS_PRIVATE_WINDOW) { toast('Import is not available in a private window'); return; }
+  try {
+    const r = await window.vantor.importBookmarksHtml();
+    if (!r) return; // cancelled
+    S.bookmarks = r.bookmarks; S.folders = r.folders;
+    persist(); syncChrome();
+    const tab = activeTab();
+    if (tab && tab.internal === 'bookmarks') renderPage();
+    if (settings().sidebar) renderSidebar('bookmarks');
+    toast('Imported ' + r.added + ' bookmark' + (r.added === 1 ? '' : 's') +
+      (r.found > r.added ? ' (' + (r.found - r.added) + ' duplicates skipped)' : ''));
+  } catch (e) {
+    toast(String((e && e.message) || e).replace(/^Error invoking remote method '[^']+': Error: /, ''));
+  }
 }
 function buildMoreTools(panel) {
   const tab = activeTab();
@@ -678,6 +829,9 @@ function buildMoreTools(panel) {
     () => { settings().bookmarkBar = !settings().bookmarkBar; persist(); syncChrome(); });
   menuRow(panel, '&#9776;', (settings().sidebar ? 'Hide' : 'Show') + ' sidebar', '',
     () => { settings().sidebar = !settings().sidebar; persist(); syncChrome(); renderSidebar('notes'); });
+  menuRow(panel, '&#128214;', 'Add tab to reading list', '', () => addToReadingList(tab));
+  menuRow(panel, '&#128229;', 'Import bookmarks and settings', '', () => importBookmarks());
+  menuRow(panel, '&#8635;', 'Sync', '', () => openSettingsSection(tab, 'sync'));
 }
 function setZoom(tab, z) {
   tab.zoom = Math.min(3, Math.max(0.3, Math.round(z * 100) / 100));
@@ -695,8 +849,8 @@ function showContextMenu(tab, params) {
       navigator.clipboard.writeText(params.linkURL).catch(() => {}); toast('Link copied');
     });
   }
-  if (params.mediaType === 'video' && params.srcURL && isDirectMediaUrl(params.srcURL) &&
-      !isStreamingHost(hostOf(tab.url))) {
+  if ((params.mediaType === 'video' || params.mediaType === 'audio') && params.srcURL &&
+      isDetectedMediaUrl(params.srcURL) && !isStreamingHost(hostOf(tab.url))) {
     menuRow(panel, '&#11015;', 'Download video', '', () => startMediaDownload(tab, params.srcURL));
   }
   if (params.selectionText) {
@@ -708,6 +862,10 @@ function showContextMenu(tab, params) {
         const t = newTab({ url: 'vantor://search', private: tab.private });
         submitSearch(t, params.selectionText, 'all');
       });
+  }
+  if (!tab.internal && /^https?:/.test(tab.url)) {
+    menuRow(panel, '&#9734;', 'Bookmark this page', 'Ctrl+D', () => toggleBookmark());
+    menuRow(panel, '&#128214;', 'Add page to reading list', '', () => addToReadingList(tab));
   }
   menuRow(panel, '&#8592;', 'Back', '', () => { if (tab.webview) tab.webview.goBack(); });
   menuRow(panel, '&#8635;', 'Reload', '', () => reloadTab(tab));
@@ -748,14 +906,12 @@ function renderPage() {
   else if (tab.internal === 'search') renderSearch(page, tab);
   else if (tab.internal === 'results') renderResults(page, tab);
   else if (tab.internal === 'bookmarks') renderBookmarks(page, tab);
+  else if (tab.internal === 'reading-list') renderReadingList(page, tab);
+  else if (tab.internal === 'vpn') renderVpn(page, tab);
   else if (tab.internal === 'history') renderHistory(page, tab);
   else if (tab.internal === 'downloads') {
     renderDownloads(page, tab);
-    window.vantor.downloadsList().then((list) => {
-      managerDownloads = list || [];
-      const t = activeTab();
-      if (t && t.internal === 'downloads') renderDownloads($('page'), t);
-    }).catch(() => {});
+    refreshDownloadsData(tab);
   }
   else if (tab.internal === 'settings') renderSettings(page, tab);
   else if (tab.internal === 'reader') renderReader(page, tab);
@@ -916,12 +1072,19 @@ function renderBookmarks(page, tab) {
     (folder === 'All' || (b.folder || '') === folder) &&
     (!q || (b.title + b.url).toLowerCase().includes(q)));
   page.innerHTML = pageHead('Bookmarks',
-    '<button class="btn ghost" id="bm-folder">New folder</button>') +
+    '<span style="display:flex;gap:8px;flex-wrap:wrap">' +
+    '<button class="btn ghost" id="bm-import">Import</button>' +
+    (list.length ? '<button class="btn ghost" id="bm-open-all">Open all</button>' : '') +
+    (folder !== 'All' ? '<button class="btn ghost" id="bm-del-folder">Delete folder</button>' : '') +
+    '<button class="btn ghost" id="bm-folder">New folder</button></span>') +
     '<div class="search-box"><span>&#128269;</span><input id="bm-q" placeholder="Search bookmarks" value="' +
     esc(renderBookmarks._q || '') + '"></div>' +
     '<div class="chips">' + ['All', ...S.folders].map((f) =>
       '<button class="chip' + (f === folder ? ' sel' : '') + '" data-folder="' + esc(f) + '">' +
-      esc(f) + '</button>').join('') + '</div>' +
+      (f === 'All' ? 'All' : '&#128193; ' + esc(f)) + ' (' +
+      (f === 'All' ? S.bookmarks.length
+        : S.bookmarks.filter((b) => (b.folder || '') === f).length) +
+      ')</button>').join('') + '</div>' +
     (list.length ? list.map((b) => {
       const i = S.bookmarks.indexOf(b);
       return '<div class="list-row" data-url="' + esc(b.url) + '">' +
@@ -950,7 +1113,83 @@ function renderBookmarks(page, tab) {
   page.querySelectorAll('[data-edit]').forEach((el) => el.addEventListener('click', (e) => {
     e.stopPropagation(); editBookmark(Number(el.dataset.edit));
   }));
+  page.querySelector('#bm-import').addEventListener('click', () => importBookmarks());
+  const openAll = page.querySelector('#bm-open-all');
+  if (openAll) openAll.addEventListener('click', () => {
+    list.forEach((b, i) => {
+      if (i === 0) navigate(tab, b.url);
+      else newTab({ url: b.url, activate: false });
+    });
+  });
+  const delFolder = page.querySelector('#bm-del-folder');
+  if (delFolder) delFolder.addEventListener('click', () => {
+    confirmModal('Delete folder',
+      'Delete folder "' + folder + '"? Its bookmarks move to the top level.',
+      'Delete', () => {
+        for (const b of S.bookmarks) if (b.folder === folder) b.folder = '';
+        S.folders = S.folders.filter((f) => f !== folder);
+        renderBookmarks._folder = 'All';
+        persist(); renderBookmarks(page, tab); syncChrome();
+      });
+  });
   wireRows(page, tab);
+}
+function renderReadingList(page, tab) {
+  const list = S.readingList || [];
+  page.innerHTML = pageHead('Reading list',
+    list.some((x) => x.read)
+      ? '<button class="btn ghost" id="rl-clear-read">Clear read</button>' : '') +
+    (list.length ? list.map((x, i) =>
+      '<div class="list-row" data-url="' + esc(x.url) + '">' +
+      '<img src="' + esc(faviconUrl(x.url)) + '" alt="">' +
+      '<div class="grow"><div class="title"' +
+      (x.read ? ' style="color:var(--muted)"' : '') + '>' + esc(x.title || x.url) +
+      '</div><div class="url">' + esc(x.url) + (x.read ? ' &middot; Read' : '') +
+      '</div></div>' +
+      '<button class="btn ghost" data-rl-toggle="' + i + '">' +
+      (x.read ? 'Mark unread' : 'Mark read') + '</button>' +
+      '<button class="icon-btn small" data-rl-del="' + i + '" title="Remove">&times;</button></div>'
+    ).join('')
+    : '<div class="empty">Nothing saved yet. Use Bookmarks and lists &gt; ' +
+      'Add tab to reading list.</div>') + '</div>';
+  const clear = page.querySelector('#rl-clear-read');
+  if (clear) clear.addEventListener('click', () => {
+    S.readingList = list.filter((x) => !x.read);
+    persist(); renderReadingList(page, tab);
+  });
+  page.querySelectorAll('[data-rl-toggle]').forEach((el) =>
+    el.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const x = S.readingList[Number(el.dataset.rlToggle)];
+      x.read = !x.read; persist(); renderReadingList(page, tab);
+    }));
+  page.querySelectorAll('[data-rl-del]').forEach((el) =>
+    el.addEventListener('click', (e) => {
+      e.stopPropagation();
+      S.readingList.splice(Number(el.dataset.rlDel), 1);
+      persist(); renderReadingList(page, tab);
+    }));
+  wireRows(page, tab);
+}
+function addToReadingList(tab) {
+  if (IS_PRIVATE_WINDOW || (tab && tab.private)) {
+    toast('Reading list is not saved from a private tab'); return;
+  }
+  if (!tab || tab.internal || !/^https?:/.test(tab.url)) {
+    toast('Open a website to add it to the reading list'); return;
+  }
+  if (!Array.isArray(S.readingList)) S.readingList = [];
+  const existing = S.readingList.find((x) => x.url === tab.url);
+  if (existing) {
+    existing.read = false; existing.time = Date.now();
+    toast('Already in reading list — marked unread');
+  } else {
+    S.readingList.unshift({ title: tab.title || hostOf(tab.url), url: tab.url,
+      time: Date.now(), read: false });
+    toast('Added to reading list');
+  }
+  persist();
+  if (settings().sidebar) renderSidebar('reading');
 }
 function editBookmark(index) {
   const b = S.bookmarks[index];
@@ -1015,6 +1254,32 @@ function fmtSize(n) {
   return n.toFixed(i ? 1 : 0) + ' ' + u[i];
 }
 let managerDownloads = [];
+let libraryDownloads = null; // {dir, private, files} from main
+function refreshDownloadsData(tab) {
+  window.vantor.downloadsList().then((list) => {
+    managerDownloads = list || [];
+    const t = activeTab();
+    if (t && t.internal === 'downloads') renderDownloads($('page'), t);
+  }).catch(() => {});
+  window.vantor.downloadsLibrary().then((lib) => {
+    libraryDownloads = lib || { dir: '', files: [] };
+    const t = activeTab();
+    if (t && t.internal === 'downloads') renderDownloads($('page'), t);
+  }).catch(() => {});
+}
+function fileUrlOf(fullPath) {
+  return 'file:///' + String(fullPath).replace(/\\/g, '/')
+    .split('/').map(encodeURIComponent).join('/');
+}
+function playDownloadFile(file) {
+  const tab = newTab({ private: IS_PRIVATE_WINDOW });
+  tab.internal = null;
+  tab.title = file.name;
+  tab.url = fileUrlOf(file.path);
+  const wv = ensureWebview(tab);
+  wv.setAttribute('src', tab.url);
+  renderTabs(); syncChrome();
+}
 function fmtEta(sec) {
   if (!sec) return '';
   if (sec >= 3600) return Math.floor(sec / 3600) + 'h ' + Math.round(sec % 3600 / 60) + 'm left';
@@ -1052,6 +1317,34 @@ function renderDownloads(page, tab) {
               : '') +
         '<button class="icon-btn small" data-mremove="' + esc(d.id) + '" title="Remove from list">&times;</button></div>';
     }).join('');
+  const lib = libraryDownloads;
+  const libQ = (renderDownloads._q || '').toLowerCase();
+  const libFiles = lib ? lib.files.filter((f) =>
+    !libQ || f.name.toLowerCase().includes(libQ)) : [];
+  const libHtml = '<div class="day-head" style="margin-top:26px">Download folder' +
+    (lib && lib.dir ? ' &middot; ' + esc(lib.dir) : '') + '</div>' +
+    '<div class="search-box"><span>&#128269;</span><input id="dl-q" ' +
+    'placeholder="Search downloaded files" value="' + esc(renderDownloads._q || '') + '">' +
+    '</div><div style="display:flex;gap:8px;margin-bottom:14px">' +
+    (lib && lib.dir ? '<button class="btn ghost" id="dl-open-folder">Open folder</button>' : '') +
+    '<button class="btn ghost" id="dl-refresh">Refresh</button></div>' +
+    (!lib ? '<div class="empty">Loading files…</div>'
+      : libFiles.length ? libFiles.map((f, i) =>
+        '<div class="list-row" style="cursor:default"><span style="font-size:18px">' +
+        (f.isDir ? '&#128193;' : f.media ? '&#127916;' : '&#128196;') + '</span>' +
+        '<div class="grow"><div class="title">' + esc(f.name) + '</div>' +
+        '<div class="url">' + (f.isDir ? 'Folder' : fmtSize(f.size) || '0 B') +
+        ' &middot; ' + esc(new Date(f.mtime).toLocaleString(undefined,
+          { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })) +
+        '</div></div>' +
+        (f.media && !f.isDir
+          ? '<button class="btn ghost" data-libplay="' + i + '">Play</button>' : '') +
+        '<button class="btn ghost" data-libopen="' + i + '">Open</button>' +
+        '<button class="btn ghost" data-libreveal="' + i + '">Reveal</button>' +
+        '<button class="btn ghost" data-libdel="' + i + '">Delete</button></div>').join('')
+      : '<div class="empty">' + (libQ ? 'No files match that search.'
+          : lib.private ? 'Files you download in this private window will appear here. Nothing is recorded.'
+          : 'No files in the download folder yet.') + '</div>');
   page.innerHTML = pageHead('Downloads',
     (list.length || mgr.length) ? '<button class="btn ghost" id="dl-clear">Clear list</button>' : '') +
     mgrHtml +
@@ -1073,7 +1366,33 @@ function renderDownloads(page, tab) {
               '<button class="btn ghost" data-folder="' + i + '">Folder</button>'
             : '') +
         '<button class="icon-btn small" data-remove="' + i + '" title="Remove from list">&times;</button></div>';
-    }).join('') : (mgr.length ? '' : '<div class="empty">No downloads yet.</div>')) + '</div>';
+    }).join('') : (mgr.length ? '' : '<div class="empty">No downloads yet.</div>')) +
+    libHtml + '</div>';
+  const libSearch = page.querySelector('#dl-q');
+  if (libSearch) libSearch.addEventListener('input', (e) => {
+    renderDownloads._q = e.target.value; renderDownloads(page, tab);
+    const input = page.querySelector('#dl-q'); input.focus();
+    input.setSelectionRange(input.value.length, input.value.length);
+  });
+  const openFolder = page.querySelector('#dl-open-folder');
+  if (openFolder) openFolder.addEventListener('click', () =>
+    window.vantor.openPath(libraryDownloads.dir));
+  page.querySelector('#dl-refresh').addEventListener('click', () => refreshDownloadsData(tab));
+  page.querySelectorAll('[data-libplay]').forEach((el) => el.addEventListener('click', () =>
+    playDownloadFile(libFiles[Number(el.dataset.libplay)])));
+  page.querySelectorAll('[data-libopen]').forEach((el) => el.addEventListener('click', () =>
+    window.vantor.openPath(libFiles[Number(el.dataset.libopen)].path)));
+  page.querySelectorAll('[data-libreveal]').forEach((el) => el.addEventListener('click', () =>
+    window.vantor.showInFolder(libFiles[Number(el.dataset.libreveal)].path)));
+  page.querySelectorAll('[data-libdel]').forEach((el) => el.addEventListener('click', () => {
+    const f = libFiles[Number(el.dataset.libdel)];
+    confirmModal('Delete file', 'Move "' + f.name + '" to the Recycle Bin?', 'Delete',
+      async () => {
+        const r = await window.vantor.downloadsDeleteFile(f.path).catch(() => null);
+        if (r && r.ok) { toast('Deleted ' + f.name); refreshDownloadsData(tab); }
+        else toast((r && r.error) || 'Could not delete that file');
+      });
+  }));
   const clear = page.querySelector('#dl-clear');
   if (clear) clear.addEventListener('click', () => {
     S.downloads = S.downloads.filter((d) => d.state === 'progressing');
@@ -1480,6 +1799,9 @@ function syncOpenTabs() {
 }
 async function applySyncedState(result) {
   S = await window.vantor.getState();
+  if (!Array.isArray(S.readingList)) S.readingList = [];
+  if (!Array.isArray(S.bookmarks)) S.bookmarks = [];
+  if (!Array.isArray(S.folders)) S.folders = [];
   applyTheme(); renderTabs(); syncChrome();
   const tab = activeTab();
   const openTabs = (result && result.openTabs) || [];
@@ -1753,6 +2075,8 @@ function renderSettings(page, tab) {
       setRow('Mobile site by default', 'New tabs request the mobile site', switchHtml('desktopDefault')) +
       setRow('Pop-ups', 'Allow sites to open pop-up windows', switchHtml('popups')) +
       setRow('Bookmarks bar', '', switchHtml('bookmarkBar')) +
+      setRow('Import bookmarks and settings', 'HTML file from Chrome, Brave, Firefox or Edge',
+        '<button class="btn ghost" id="import-bookmarks">Import</button>') +
       setRow('Sidebar', 'Quick tools and notes', switchHtml('sidebar')) +
       setRow('Force dark mode for web pages', '', switchHtml('forceDarkPages')) +
       setRow('Show download button on videos', '', switchHtml('videoDownloadButton')) +
@@ -1911,30 +2235,9 @@ function renderSettings(page, tab) {
       persist(); $('modal-root').innerHTML = ''; renderSettings(page, tab);
     }));
   });
-  page.querySelector('#clear-data').addEventListener('click', () => {
-    openModal('Clear browsing data',
-      '<label>Time range (history)</label><select id="cd-range">' +
-      '<option value="3600000">Last hour</option><option value="86400000">Last 24 hours</option>' +
-      '<option value="604800000">Last 7 days</option><option value="0" selected>All time</option></select>' +
-      '<div id="cd-opts"></div>', async (root) => {
-        const range = Number(root.querySelector('#cd-range').value);
-        const opts = {};
-        root.querySelectorAll('[data-cd]').forEach((el) => { opts[el.dataset.cd] = el.classList.contains('on'); });
-        if (opts.history) {
-          S.history = range ? S.history.filter((h) => Date.now() - h.time > range) : [];
-        }
-        await window.vantor.clearData({ cookies: !!opts.cookies, cache: !!opts.cache, siteData: !!opts.siteData });
-        persist(); toast('Browsing data cleared');
-      }, 'Clear');
-    const box = document.querySelector('#cd-opts');
-    for (const [key, label] of [['history', 'Browsing history'], ['cookies', 'Cookies'],
-        ['cache', 'Cached files'], ['siteData', 'Site data']]) {
-      const row = toggleRow(label, '', true, () => {});
-      row.querySelector('.switch').dataset.cd = key;
-      box.appendChild(row);
-    }
-  });
+  page.querySelector('#clear-data').addEventListener('click', () => openDeleteBrowsingData());
   page.querySelector('#open-downloads').addEventListener('click', () => navigate(tab, 'vantor://downloads'));
+  page.querySelector('#import-bookmarks').addEventListener('click', () => importBookmarks());
   const updBtn = page.querySelector('#check-updates');
   const paintUpdate = (st) => {
     const label = page.querySelector('#update-status');
@@ -2070,28 +2373,17 @@ async function init() {
   $('find-prev').addEventListener('click', () => doFind(false));
   $('find-close').addEventListener('click', closeFind);
 
-  document.addEventListener('keydown', (e) => {
-    const mod = e.ctrlKey || e.metaKey;
-    const tab = activeTab();
-    if (mod && e.key.toLowerCase() === 't') { e.preventDefault(); newTab(); }
-    else if (mod && e.shiftKey && e.key.toLowerCase() === 'n') { e.preventDefault(); window.vantor.openPrivateWindow(); }
-    else if (mod && e.key.toLowerCase() === 'w') { e.preventDefault(); if (tab) closeTab(tab.id); }
-    else if (mod && e.shiftKey && e.key.toLowerCase() === 't') { e.preventDefault(); reopenClosed(); }
-    else if (mod && e.shiftKey && e.key.toLowerCase() === 'a') { e.preventDefault(); tabSearch(); }
-    else if (mod && e.shiftKey && e.key.toLowerCase() === 'b') {
-      e.preventDefault(); settings().bookmarkBar = !settings().bookmarkBar; persist(); syncChrome();
-    }
-    else if (mod && e.key.toLowerCase() === 'l') { e.preventDefault(); omni.focus(); omni.select(); }
-    else if (mod && e.key.toLowerCase() === 'r') { e.preventDefault(); reloadTab(tab); }
-    else if (mod && e.key.toLowerCase() === 'd') { e.preventDefault(); toggleBookmark(); }
-    else if (mod && e.key.toLowerCase() === 'f') { e.preventDefault(); openFind(); }
-    else if (mod && e.key.toLowerCase() === 'h') { e.preventDefault(); navigate(tab, 'vantor://history'); }
-    else if (mod && e.key.toLowerCase() === 'j') { e.preventDefault(); navigate(tab, 'vantor://downloads'); }
-    else if (mod && (e.key === '=' || e.key === '+')) { e.preventDefault(); setZoom(tab, tab.zoom + 0.1); }
-    else if (mod && e.key === '-') { e.preventDefault(); setZoom(tab, tab.zoom - 0.1); }
-    else if (mod && e.key === '0') { e.preventDefault(); setZoom(tab, 1); }
-    else if (e.altKey && e.key === 'ArrowLeft') { if (tab.webview) tab.webview.goBack(); }
-    else if (e.altKey && e.key === 'ArrowRight') { if (tab.webview) tab.webview.goForward(); }
+  document.addEventListener('keydown', (e) => handleShortcut(e, omni));
+  // Shortcuts pressed while a page (webview guest) has focus arrive
+  // from main's before-input-event forwarding.
+  window.vantor.onShortcut((d) => handleShortcut({
+    key: d.key, ctrlKey: d.ctrlKey, metaKey: d.metaKey,
+    shiftKey: d.shiftKey, altKey: d.altKey, preventDefault() {}
+  }, omni));
+  window.vantor.onVpnStatus((st) => {
+    vpnStatusCache = st;
+    const t = activeTab();
+    if (t && t.internal === 'vpn') renderVpn($('page'), t);
   });
 
   document.querySelectorAll('[data-side]').forEach((el) =>
@@ -2156,6 +2448,7 @@ async function init() {
       if (d.state !== 'progressing' || now - (window.__dlRenderAt || 0) > 500) {
         window.__dlRenderAt = now;
         renderDownloads($('page'), tab);
+        if (d.state === 'completed') refreshDownloadsData(tab);
       }
     }
   });
@@ -2176,6 +2469,7 @@ async function init() {
       if (d.state !== 'downloading' || now - (window.__dlRenderAt || 0) > 500) {
         window.__dlRenderAt = now;
         renderDownloads($('page'), tab);
+        if (d.state === 'completed') refreshDownloadsData(tab);
       }
     }
   });
@@ -2195,17 +2489,259 @@ async function init() {
     newTab({ url, private: !!(tab && tab.private) });
   });
 }
+function handleShortcut(e, omni) {
+  const mod = e.ctrlKey || e.metaKey;
+  const tab = activeTab();
+  const key = String(e.key || '').toLowerCase();
+  const done = () => { if (e.preventDefault) e.preventDefault(); };
+  if (mod && e.shiftKey && key === 'n') { done(); window.vantor.openPrivateWindow(); }
+  else if (mod && e.shiftKey && key === 't') { done(); reopenClosed(); }
+  else if (mod && e.shiftKey && key === 'a') { done(); tabSearch(); }
+  else if (mod && e.shiftKey && key === 'b') {
+    done(); settings().bookmarkBar = !settings().bookmarkBar; persist(); syncChrome();
+  }
+  else if (mod && e.shiftKey && key === 'd') { done(); bookmarkAllTabs(); }
+  else if (mod && e.shiftKey && key === 'o') { done(); navigate(tab, 'vantor://bookmarks'); }
+  else if (mod && e.shiftKey && key === 'delete') { done(); openDeleteBrowsingData(); }
+  else if (mod && key === 'tab') {
+    done();
+    const i = tabs.findIndex((t) => t.id === activeId);
+    const next = tabs[(i + (e.shiftKey ? -1 : 1) + tabs.length) % tabs.length];
+    if (next) activateTab(next.id);
+  }
+  else if (mod && key === 't') { done(); newTab(); }
+  else if (mod && key === 'n') { done(); window.vantor.openNormalWindow(); }
+  else if (mod && key === 'w') { done(); if (tab) closeTab(tab.id); }
+  else if (mod && key === 'l') { done(); omni.focus(); omni.select(); }
+  else if (mod && key === 'r') { done(); reloadTab(tab); }
+  else if (mod && key === 'd') { done(); toggleBookmark(); }
+  else if (mod && key === 'f') { done(); openFind(); }
+  else if (mod && key === 'g') { done(); openFind(); doFind(!e.shiftKey); }
+  else if (mod && key === 'h') { done(); navigate(tab, 'vantor://history'); }
+  else if (mod && key === 'j') { done(); navigate(tab, 'vantor://downloads'); }
+  else if (mod && key === 'p') { done(); printTab(tab); }
+  else if (mod && (key === '=' || key === '+')) { done(); setZoom(tab, tab.zoom + 0.1); }
+  else if (mod && key === '-') { done(); setZoom(tab, tab.zoom - 0.1); }
+  else if (mod && key === '0') { done(); setZoom(tab, 1); }
+  else if (mod && /^[1-9]$/.test(key)) {
+    done();
+    const target = key === '9' ? tabs[tabs.length - 1] : tabs[Number(key) - 1];
+    if (target) activateTab(target.id);
+  }
+  else if (e.altKey && key === 'arrowleft') { if (tab && tab.webview) tab.webview.goBack(); }
+  else if (e.altKey && key === 'arrowright') { if (tab && tab.webview) tab.webview.goForward(); }
+  else if (key === 'f11') {
+    done();
+    if (document.fullscreenElement) document.exitFullscreen();
+    else document.documentElement.requestFullscreen().catch(() => {});
+  }
+  else if (key === 'escape') {
+    $('menu-panel').classList.add('hidden');
+    $('shield-panel').classList.add('hidden');
+    closeFind();
+  }
+}
+
+/* ---------------- VPN (VPN Gate / OpenVPN + manual proxy) ---------------- */
+let vpnStatusCache = null;
+let vpnServersCache = null;
+function renderVpn(page, tab) {
+  const st = vpnStatusCache;
+  const conn = st ? st.connection : { state: 'disconnected' };
+  const proxy = (st && st.proxy) || { mode: 'off', host: '', port: 0 };
+  const q = (renderVpn._q || '').toLowerCase();
+  const servers = (vpnServersCache || []).filter((x) =>
+    !q || (x.country + ' ' + x.countryShort + ' ' + x.hostName).toLowerCase().includes(q));
+  const stateLabel = { disconnected: 'Not connected', connecting: 'Connecting…',
+    connected: 'Connected', failed: 'Connection failed' }[conn.state] || conn.state;
+  page.innerHTML = pageHead('VPN') +
+    '<div class="group"><h2>Free public servers (VPN Gate)</h2>' +
+    '<div class="settings-note">These are free OpenVPN servers run by volunteers ' +
+    'around the world. The operator can see your traffic metadata — never use them ' +
+    'for banking, passwords or anything sensitive. Vero only shows Connected when ' +
+    'the real OpenVPN program on this PC confirms the tunnel is up; a connected ' +
+    'tunnel covers normal and private windows.</div>' +
+    '<div class="set-row"><div class="grow"><div class="label">' + esc(stateLabel) +
+    (conn.country ? ' — ' + esc(conn.country) + ' (' + esc(conn.hostName) + ')' : '') +
+    '</div><div class="hint">' +
+    (st && !st.openvpnFound
+      ? 'OpenVPN is not installed on this PC. Install it from openvpn.net to connect, or download a config below.'
+      : st ? 'OpenVPN found: ' + esc(st.openvpnPath) : 'Checking…') +
+    (conn.error ? '<br>' + esc(conn.error) : '') + '</div></div>' +
+    (conn.state === 'connected' || conn.state === 'connecting'
+      ? '<button class="btn danger" id="vpn-disconnect">Disconnect</button>' : '') +
+    '</div>' +
+    (conn.logTail && conn.logTail.length
+      ? '<div class="settings-note" style="font-family:ui-monospace,monospace;white-space:pre-wrap">' +
+        esc(conn.logTail.join('\n')) + '</div>' : '') +
+    '<div class="search-box"><span>&#128269;</span><input id="vpn-q" ' +
+    'placeholder="Search country or server" value="' + esc(renderVpn._q || '') + '"></div>' +
+    '<div style="display:flex;gap:8px;margin-bottom:14px">' +
+    '<button class="btn ghost" id="vpn-refresh">Refresh server list</button>' +
+    (vpnServersCache ? '<span class="meta" style="align-self:center;color:var(--muted)">' +
+      vpnServersCache.length + ' servers, fastest first</span>' : '') + '</div>' +
+    (vpnServersCache === null
+      ? '<div class="empty">Loading servers from VPN Gate…</div>'
+      : servers.length ? servers.slice(0, 60).map((x) =>
+        '<div class="list-row" style="cursor:default"><div class="grow">' +
+        '<div class="title">' + esc(x.country) + ' (' + esc(x.countryShort) + ') · ' +
+        esc(x.hostName) + '</div><div class="url">' +
+        Math.round(x.speed / 100000) / 10 + ' Mbps · ping ' + x.ping + ' ms · ' +
+        x.sessions + ' sessions · logs: ' + esc(x.logType || 'unknown') + '</div></div>' +
+        '<button class="btn ghost" data-vpn-config="' + esc(x.id) + '">Config</button>' +
+        '<button class="btn" data-vpn-connect="' + esc(x.id) + '">Connect</button></div>'
+      ).join('') : '<div class="empty">No servers match. Refresh the list.</div>') +
+    '</div>' +
+    '<div class="group"><h2>Manual proxy</h2>' +
+    '<div class="settings-note">Your own SOCKS5 or HTTP proxy, applied to normal ' +
+    'and private windows in Vero only. This is a proxy, not a VPN.</div>' +
+    '<div class="api-key-box">' +
+    '<select id="proxy-mode">' +
+    ['off', 'socks5', 'http'].map((m) => '<option value="' + m + '"' +
+      (proxy.mode === m ? ' selected' : '') + '>' +
+      { off: 'Off', socks5: 'SOCKS5', http: 'HTTP' }[m] + '</option>').join('') +
+    '</select>' +
+    '<input type="text" id="proxy-host" placeholder="Proxy host or IP" value="' +
+    esc(proxy.host || '') + '">' +
+    '<input type="text" id="proxy-port" placeholder="Port" style="max-width:110px" value="' +
+    esc(proxy.port || '') + '">' +
+    '<button class="btn" id="proxy-apply">Apply</button></div>' +
+    '<div class="settings-note">' + (proxy.mode === 'off'
+      ? 'Proxy is off.'
+      : 'Proxy set for Vero sessions: ' + esc(proxy.mode) + '://' +
+        esc(proxy.host) + ':' + esc(proxy.port)) + '</div></div></div>';
+  const refresh = async (force) => {
+    try {
+      const r = await window.vantor.vpnServers(force);
+      vpnServersCache = r.servers; vpnStatusCache = r.status;
+    } catch (e) {
+      vpnServersCache = vpnServersCache || [];
+      toast('Could not load VPN Gate servers — check your connection');
+    }
+    const t = activeTab();
+    if (t && t.internal === 'vpn') renderVpn($('page'), t);
+  };
+  if (!st) window.vantor.vpnStatus().then((x) => {
+    vpnStatusCache = x;
+    const t = activeTab();
+    if (t && t.internal === 'vpn') renderVpn($('page'), t);
+  }).catch(() => {});
+  if (vpnServersCache === null && !renderVpn._loading) {
+    renderVpn._loading = true;
+    refresh(false).finally(() => { renderVpn._loading = false; });
+  }
+  page.querySelector('#vpn-refresh').addEventListener('click', () => refresh(true));
+  const search = page.querySelector('#vpn-q');
+  search.addEventListener('input', (e) => {
+    renderVpn._q = e.target.value; renderVpn(page, tab);
+    const input = page.querySelector('#vpn-q'); input.focus();
+    input.setSelectionRange(input.value.length, input.value.length);
+  });
+  const disc = page.querySelector('#vpn-disconnect');
+  if (disc) disc.addEventListener('click', async () => {
+    vpnStatusCache = await window.vantor.vpnDisconnect().catch(() => vpnStatusCache);
+    renderVpn(page, tab); toast('VPN disconnected');
+  });
+  page.querySelectorAll('[data-vpn-connect]').forEach((el) =>
+    el.addEventListener('click', async () => {
+      const r = await window.vantor.vpnConnect(el.dataset.vpnConnect).catch(() => null);
+      if (r && r.ok) { toast('Connecting…'); }
+      else toast((r && r.error) || 'Could not start OpenVPN');
+      vpnStatusCache = await window.vantor.vpnStatus().catch(() => vpnStatusCache);
+      renderVpn(page, tab);
+    }));
+  page.querySelectorAll('[data-vpn-config]').forEach((el) =>
+    el.addEventListener('click', async () => {
+      const r = await window.vantor.vpnDownloadConfig(el.dataset.vpnConfig).catch(() => null);
+      if (r && r.ok) toast('Config saved: ' + r.path);
+      else if (r && !r.cancelled) toast(r.error || 'Could not save config');
+    }));
+  page.querySelector('#proxy-apply').addEventListener('click', async () => {
+    const r = await window.vantor.proxySet({
+      mode: page.querySelector('#proxy-mode').value,
+      host: page.querySelector('#proxy-host').value,
+      port: page.querySelector('#proxy-port').value
+    }).catch(() => null);
+    if (r && r.ok) {
+      vpnStatusCache = r.status;
+      toast(r.status.proxy.mode === 'off' ? 'Proxy off' : 'Proxy set for Vero sessions');
+      renderVpn(page, tab);
+    } else toast((r && r.error) || 'Could not set proxy');
+  });
+}
 function toggleBookmark() {
   if (IS_PRIVATE_WINDOW) { toast('Bookmarks are not saved from a private window'); return; }
   const tab = activeTab();
-  if (!tab || tab.internal) { toast('Open a website to bookmark it'); return; }
-  const i = S.bookmarks.findIndex((b) => b.url === tab.url);
-  if (i >= 0) {
-    S.bookmarks.splice(i, 1); persist(); syncChrome(); toast('Bookmark removed');
-  } else {
-    S.bookmarks.unshift({ title: tab.title || hostOf(tab.url), url: tab.url, folder: '', time: Date.now() });
-    persist(); syncChrome(); toast('Bookmarked');
+  if (!tab || tab.internal || !/^https?:/.test(tab.url)) {
+    toast('Open a website to bookmark it'); return;
   }
+  if (tab.private) { toast('Bookmarks are not saved from a private tab'); return; }
+  const existing = S.bookmarks.find((b) => b.url === tab.url);
+  const folderOptions = (sel) => '<option value="">Bookmarks (no folder)</option>' +
+    S.folders.map((f) => '<option' + (f === sel ? ' selected' : '') + '>' +
+      esc(f) + '</option>').join('') +
+    '<option value="__new__">New folder…</option>';
+  openModal(existing ? 'Edit bookmark' : 'Bookmark this tab',
+    '<label>Name</label><input id="bm-name" value="' +
+    esc(existing ? existing.title : (tab.title || hostOf(tab.url))) + '">' +
+    '<label>Folder</label><select id="bm-folder-sel">' +
+    folderOptions(existing ? existing.folder : '') + '</select>' +
+    '<div id="bm-new-folder" class="hidden"><label>New folder name</label>' +
+    '<input id="bm-new-folder-name"></div>' +
+    (existing ? '<div style="margin-top:16px"><button class="btn danger" id="bm-remove">Remove bookmark</button></div>' : ''),
+    (root) => {
+      let folder = root.querySelector('#bm-folder-sel').value;
+      if (folder === '__new__') {
+        folder = root.querySelector('#bm-new-folder-name').value.trim();
+        if (!folder) { toast('Enter a folder name'); return false; }
+        if (!S.folders.includes(folder)) S.folders.push(folder);
+      }
+      const title = root.querySelector('#bm-name').value.trim() || tab.title || hostOf(tab.url);
+      if (existing) { existing.title = title; existing.folder = folder; }
+      else S.bookmarks.unshift({ title, url: tab.url, folder, time: Date.now() });
+      persist(); syncChrome();
+      if (settings().sidebar) renderSidebar('bookmarks');
+      toast(existing ? 'Bookmark updated' : 'Bookmarked');
+    }, existing ? 'Save' : 'Done');
+  const sel = document.querySelector('#bm-folder-sel');
+  sel.addEventListener('change', () => {
+    document.querySelector('#bm-new-folder')
+      .classList.toggle('hidden', sel.value !== '__new__');
+  });
+  const remove = document.querySelector('#bm-remove');
+  if (remove) remove.addEventListener('click', () => {
+    S.bookmarks = S.bookmarks.filter((b) => b !== existing);
+    persist(); syncChrome();
+    $('modal-root').innerHTML = '';
+    toast('Bookmark removed');
+  });
+}
+function bookmarkAllTabs() {
+  if (IS_PRIVATE_WINDOW) { toast('Bookmarks are not saved from a private window'); return; }
+  const open = tabs.filter((t) => !t.private && !t.internal && /^https?:/.test(t.url));
+  if (!open.length) { toast('No web tabs to bookmark'); return; }
+  const stamp = new Date().toLocaleDateString(undefined,
+    { day: 'numeric', month: 'short', year: 'numeric' });
+  openModal('Bookmark all tabs',
+    '<p style="color:var(--muted)">' + open.length + ' tab' +
+    (open.length === 1 ? '' : 's') + ' will be saved in a folder.</p>' +
+    '<label>Folder name</label><input id="bm-all-folder" value="Saved tabs — ' +
+    esc(stamp) + '">',
+    (root) => {
+      const folder = root.querySelector('#bm-all-folder').value.trim();
+      if (!folder) { toast('Enter a folder name'); return false; }
+      if (!S.folders.includes(folder)) S.folders.push(folder);
+      let added = 0;
+      for (const t of open) {
+        if (S.bookmarks.some((b) => b.url === t.url && b.folder === folder)) continue;
+        S.bookmarks.unshift({ title: t.title || hostOf(t.url), url: t.url,
+          folder, time: Date.now() });
+        added++;
+      }
+      persist(); syncChrome();
+      toast('Bookmarked ' + added + ' tab' + (added === 1 ? '' : 's') +
+        ' in "' + folder + '"');
+    }, 'Save');
 }
 init();
 
@@ -2225,6 +2761,13 @@ function showTabMenu(tab) {
   });
   menuRow(panel, '&#10697;', 'Duplicate tab', '', () =>
     newTab({ url: tab.url, private: tab.private, pinned: tab.pinned }));
+  if (!tab.internal && /^https?:/.test(tab.url)) {
+    menuRow(panel, '&#9734;', 'Bookmark this tab', 'Ctrl+D', () => {
+      activateTab(tab.id); toggleBookmark();
+    });
+    menuRow(panel, '&#128214;', 'Add tab to reading list', '', () => addToReadingList(tab));
+  }
+  menuRow(panel, '&#9733;', 'Bookmark all tabs', 'Ctrl+Shift+D', () => bookmarkAllTabs());
   menuRow(panel, '&#8634;', 'Reopen closed tab', 'Ctrl+Shift+T', () => reopenClosed());
   menuRow(panel, '&times;', 'Close tab', 'Ctrl+W', () => closeTab(tab.id));
   panel.classList.remove('hidden');
@@ -2269,13 +2812,13 @@ function tabSearch() {
 let bookmarkBarSig = null;
 function renderBookmarkBar() {
   const bar = $('bookmark-bar');
-  const show = settings().bookmarkBar && S.bookmarks.length;
+  const show = settings().bookmarkBar && !IS_PRIVATE_WINDOW;
   bar.classList.toggle('hidden', !show);
   if (!show) { bookmarkBarSig = null; return; }
   // syncChrome runs often; rebuilding chips (and refetching favicons)
   // every time was pure waste. Rebuild only when content changes.
   const sig = S.bookmarks.map((b) => b.url + ' ' + b.title + ' ' + (b.folder || '')).join('|') +
-    '#' + S.folders.join(',');
+    '#' + S.folders.join(',') + '#' + (S.readingList || []).length;
   if (sig === bookmarkBarSig) return;
   bookmarkBarSig = sig;
   bar.innerHTML = '';
@@ -2287,6 +2830,12 @@ function renderBookmarkBar() {
     el.title = b.url;
     el.addEventListener('click', () => navigate(activeTab(), b.url));
     bar.appendChild(el);
+  }
+  if (!S.bookmarks.length) {
+    const hint = document.createElement('span');
+    hint.className = 'bm-hint';
+    hint.textContent = 'Bookmarks bar — press Ctrl+D to bookmark this tab';
+    bar.appendChild(hint);
   }
   for (const folder of S.folders) {
     const items = S.bookmarks.filter((b) => b.folder === folder);
@@ -2304,6 +2853,13 @@ function renderBookmarkBar() {
     });
     bar.appendChild(el);
   }
+  const rl = document.createElement('button');
+  rl.className = 'bm-chip bm-reading';
+  rl.innerHTML = '&#128214; Reading list' +
+    ((S.readingList || []).filter((x) => !x.read).length
+      ? ' (' + (S.readingList || []).filter((x) => !x.read).length + ')' : '');
+  rl.addEventListener('click', () => openSidePanel('reading'));
+  bar.appendChild(rl);
 }
 function renderSidebar(which) {
   document.querySelectorAll('[data-side]').forEach((el) =>
@@ -2325,9 +2881,54 @@ function renderSidebar(which) {
     });
     return;
   }
-  const items = which === 'bookmarks' ? S.bookmarks
-    : which === 'history' ? S.history.slice(0, 30)
-    : S.downloads;
+  if (which === 'reading') {
+    const list = S.readingList || [];
+    body.innerHTML = '<h3 style="margin:4px 0 10px">Reading list</h3>' +
+      '<div style="display:flex;gap:8px;margin-bottom:12px">' +
+      '<button class="btn ghost" id="side-rl-add">Add this tab</button>' +
+      '<button class="btn ghost" id="side-rl-open">Open list</button></div>' +
+      (list.length ? list.map((x, i) =>
+        '<div class="list-row" data-url="' + esc(x.url) + '"><div class="grow">' +
+        '<div class="title"' + (x.read ? ' style="color:var(--muted)"' : '') + '>' +
+        esc(x.title || x.url) + '</div><div class="url">' + esc(x.url) +
+        (x.read ? ' &middot; Read' : '') + '</div></div>' +
+        '<button class="icon-btn small" data-side-rl-del="' + i + '" title="Remove">&times;</button></div>'
+      ).join('') : '<div class="empty">Nothing saved yet.</div>');
+    body.querySelector('#side-rl-add').addEventListener('click', () => addToReadingList(activeTab()));
+    body.querySelector('#side-rl-open').addEventListener('click', () =>
+      navigate(activeTab(), 'vantor://reading-list'));
+    body.querySelectorAll('[data-side-rl-del]').forEach((el) =>
+      el.addEventListener('click', (e) => {
+        e.stopPropagation();
+        S.readingList.splice(Number(el.dataset.sideRlDel), 1);
+        persist(); renderSidebar('reading');
+      }));
+    if (tab) wireRows(body, tab);
+    return;
+  }
+  if (which === 'bookmarks') {
+    let html = '<h3 style="margin:4px 0 10px">Bookmarks</h3>' +
+      '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px">' +
+      '<button class="btn ghost" id="side-bm-add">Bookmark tab</button>' +
+      '<button class="btn ghost" id="side-bm-manager">Manager</button>' +
+      '<button class="btn ghost" id="side-bm-import">Import</button></div>';
+    if (!S.bookmarks.length) html += '<div class="empty">No bookmarks yet. Press Ctrl+D on a page.</div>';
+    const group = (label, items) => {
+      if (!items.length) return;
+      html += '<div class="day-head">' + esc(label) + ' (' + items.length + ')</div>' +
+        items.map((b) => rowHtml(b)).join('');
+    };
+    group('Bookmarks', S.bookmarks.filter((b) => !b.folder));
+    for (const f of S.folders) group(f, S.bookmarks.filter((b) => b.folder === f));
+    body.innerHTML = html;
+    body.querySelector('#side-bm-add').addEventListener('click', () => toggleBookmark());
+    body.querySelector('#side-bm-manager').addEventListener('click', () =>
+      navigate(activeTab(), 'vantor://bookmarks'));
+    body.querySelector('#side-bm-import').addEventListener('click', () => importBookmarks());
+    if (tab) wireRows(body, tab);
+    return;
+  }
+  const items = which === 'history' ? S.history.slice(0, 30) : S.downloads;
   body.innerHTML = '<h3 style="margin:4px 0 10px;text-transform:capitalize">' + which + '</h3>' +
     (items.length ? items.map((item) => which === 'downloads'
       ? '<div class="list-row" style="cursor:default"><div class="grow"><div class="title">' +
@@ -2522,9 +3123,9 @@ function isDirectMediaUrl(url) {
   if (/\.(m3u8|mpd)(\?|$)/i.test(url)) return false;
   return /\.(mp4|webm|mkv|mov|avi|mp3|m4a|ogg|wav|flac)(\?|$)/i.test(url);
 }
-async function startMediaDownload(tab, url) {
+async function startMediaDownload(tab, url, filename) {
   const res = await window.vantor.downloadStart({
-    url, referer: tab.url, privateTab: !!tab.private
+    url, filename: filename || '', referer: tab.url, privateTab: !!tab.private
   }).catch(() => null);
   if (res) toast('Downloading ' + res.filename + ' — see Downloads');
   else toast('That file cannot be downloaded directly');
@@ -2553,23 +3154,32 @@ async function downloadVideo(tab) {
       return [...new Set(out)];
     })()`);
   } catch (e) { /* ignore */ }
-  found = (found || []).filter(isDirectMediaUrl);
-  // Plus whatever the network sniffer saw (iframe players, JS-loaded
-  // files that never appear as a DOM source).
-  for (const m of tab.detectedMedia || []) {
-    if (isDetectedMediaUrl(m.url) && !found.includes(m.url)) found.push(m.url);
+  const items = [];
+  for (const u of (found || []).filter(isDirectMediaUrl)) {
+    let name = '';
+    try { name = decodeURIComponent(u.split('/').pop().split('?')[0] || ''); } catch (e) { name = ''; }
+    items.push({ url: u, filename: name });
   }
-  if (!found.length) { toast('No direct video file found on this page'); return; }
-  if (found.length === 1) { startMediaDownload(tab, found[0]); return; }
+  // Plus whatever the network sniffer saw (iframe players, JS-loaded
+  // files that never appear as a DOM source, extension-less files the
+  // server labelled video/audio).
+  for (const m of tab.detectedMedia || []) {
+    if (isDetectedMediaUrl(m.url) && !items.some((x) => x.url === m.url)) {
+      items.push({ url: m.url, filename: m.filename || '' });
+    }
+  }
+  if (!items.length) { toast('No direct video file found on this page'); return; }
+  if (items.length === 1) { startMediaDownload(tab, items[0].url, items[0].filename); return; }
   openModal('Download video',
-    found.map((u, i) => '<div class="list-row" data-media="' + i + '">' +
+    items.map((m, i) => '<div class="list-row" data-media="' + i + '">' +
       '<div class="grow"><div class="title">' +
-      esc(decodeURIComponent(u.split('/').pop().split('?')[0] || u)) + '</div>' +
-      '<div class="url">' + esc(u) + '</div></div></div>').join(''),
+      esc(m.filename || m.url) + '</div>' +
+      '<div class="url">' + esc(m.url) + '</div></div></div>').join(''),
     () => true, 'Close');
   document.querySelectorAll('[data-media]').forEach((el) =>
     el.addEventListener('click', () => {
       $('modal-root').innerHTML = '';
-      startMediaDownload(tab, found[Number(el.dataset.media)]);
+      const m = items[Number(el.dataset.media)];
+      startMediaDownload(tab, m.url, m.filename);
     }));
 }

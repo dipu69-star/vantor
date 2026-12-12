@@ -433,3 +433,14 @@ body.light .res-favicon{background:#f1f3f4}
   .res-thumb{width:92px;height:72px}
   .res-title{font-size:18.5px}
 }
+
+/* Vero 1.5.3 Brave-like menus, bookmark bar, VPN */
+.menu-sep{height:1px;background:var(--border);margin:6px 8px}
+.menu-head{font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);padding:6px 10px 2px}
+.menu-zoom{display:flex;align-items:center;justify-content:space-between;padding:7px 10px;font-size:14px}
+.menu-zoom .zoom-ctl{display:flex;align-items:center;gap:4px}
+.menu-zoom .zoom-pct{min-width:52px;padding:5px 6px;border-radius:8px;font-size:13px}
+.menu-zoom .zoom-pct:hover{background:var(--hover)}
+#menu-panel{max-height:calc(100vh - 120px);overflow-y:auto}
+.bm-hint{color:var(--muted);font-size:13px;padding:5px 9px;white-space:nowrap}
+.bm-reading{margin-left:auto}

@@ -13,6 +13,9 @@ const http = require('http');
 const crypto = require('crypto');
 const syncCrypto = require('./sync');
 const searchData = require('./search');
+const bookmarkData = require('./bookmarks');
+const vpnData = require('./vpn');
+const { spawn } = require('child_process');
 
 const APP_NAME = 'Vero';
 // Renamed from VANTOR in 1.3.1: productName changed, so pin userData to the
@@ -96,10 +99,11 @@ const DEFAULT_SETTINGS = {
 };
 let store = {
   settings: { ...DEFAULT_SETTINGS },
-  bookmarks: [], folders: [], history: [], quickLinks: null,
+  bookmarks: [], folders: [], readingList: [], history: [], quickLinks: null,
   downloads: [], sessionTabs: [], allowlist: [], customBlock: [],
   siteSettings: {}, sitePermissions: {}, blockedTotal: 0,
   searchHistory: [], extensions: [],
+  proxy: { mode: 'off', host: '', port: 0 },
   searchApi: { provider: 'tavily', keys: { tavily: '', serper: '', brave: '' } },
   searchUiV13: false,
   sync: { enabled: false, codeEnc: '', includeHistory: true, auto: false,
@@ -116,6 +120,10 @@ function loadStore() {
   if (Array.isArray(store.downloads) && store.downloads.length > 200) store.downloads.length = 200;
   if (!Array.isArray(store.searchHistory)) store.searchHistory = [];
   if (!Array.isArray(store.extensions)) store.extensions = [];
+  if (!Array.isArray(store.readingList)) store.readingList = [];
+  { const v = vpnData.validateProxy(store.proxy || {});
+    store.proxy = v.ok ? v.proxy : { mode: 'off', host: '', port: 0 }; }
+  if (store.readingList.length > 2000) store.readingList.length = 2000;
   // Search API providers: Tavily (free, no card), Serper (free credits),
   // Brave (may require a card). Migrate the old single Brave key.
   {
@@ -645,12 +653,31 @@ function sniffMedia(details) {
     const byExt = MEDIA_EXTS.includes(ext);
     const byType = /^(video|audio)\//.test(contentType);
     if (!byExt && !byType) return;
-    // Extension-less media URLs only count when the server says so,
-    // and tiny audio/video beacons are not downloads.
+    // Tiny audio/video beacons are not downloads. A Range response's
+    // content-length is only the chunk, so judge by the total in
+    // content-range when present.
+    let totalBytes = 0;
+    for (const k of Object.keys(headers)) {
+      const v = String(Array.isArray(headers[k]) ? headers[k][0] : headers[k]);
+      if (k.toLowerCase() === 'content-range') {
+        const mm = v.match(/\/(\d+)\s*$/); if (mm) totalBytes = Number(mm[1]);
+      } else if (k.toLowerCase() === 'content-length' && !totalBytes) {
+        totalBytes = Number(v) || 0;
+      }
+    }
+    if (totalBytes > 0 && totalBytes < 32768) return;
     let filename = '';
     try { filename = decodeURIComponent(u.pathname.split('/').pop() || ''); }
     catch (e) { filename = u.pathname.split('/').pop() || ''; }
-    if (!byExt) filename = filename || ('media.' + (contentType.split('/')[1] || 'mp4'));
+    if (!byExt) {
+      // Extension-less media URL (server said video/audio): give the
+      // saved file a real extension from the content type.
+      const sub = (contentType.split('/')[1] || 'mp4').replace(/[^a-z0-9]/g, '');
+      const ext2 = { mpeg: 'mp3', 'x-m4a': 'm4a', quicktime: 'mov' }[sub] || sub || 'mp4';
+      filename = (filename && !/\.[a-z0-9]{2,5}$/i.test(filename))
+        ? filename + '.' + ext2
+        : (filename || ('media.' + ext2));
+    }
     const list = mediaByContents.get(guestId) || [];
     const existing = list.findIndex((m) => m.url === details.url);
     if (existing >= 0) list.splice(existing, 1);
@@ -845,11 +872,23 @@ function wireSession(ses, isPrivate) {
       };
       send('progressing', true);
       item.on('updated', (e, state) => send(state, state !== 'progressing'));
-      item.on('done', (e, state) => { send(state, true); downloadItems.delete(id); });
+      item.on('done', (e, state) => {
+        send(state, true); downloadItems.delete(id);
+        if (isPrivate && state === 'completed') {
+          const ownerRec2 = recordForGuest(webContents.id);
+          const ownerId2 = ownerRec2 ? ownerRec2.win.webContents.id : 0;
+          if (!privateDownloadFiles.has(ownerId2)) privateDownloadFiles.set(ownerId2, new Set());
+          privateDownloadFiles.get(ownerId2).add(savePath);
+        }
+      });
     } catch (e) { crashLog('will-download', e); }
   });
 }
 const downloadItems = new Map();
+/* Files a private window downloaded this session (paths only, memory
+ * only) so its Downloads library can show exactly those — never the
+ * whole download folder, and nothing is persisted. */
+const privateDownloadFiles = new Map(); // owner chrome id -> Set of paths
 
 /* ---------------- suggestions + news ---------------- */
 // Every network call gets a hard timeout: a hung fetch must never
@@ -922,6 +961,7 @@ function createWindow(opts = {}) {
   if (isPrivate) {
     partition = 'vantor-private-' + (++privateSeq) + '-' + Date.now().toString(36);
     wireSession(session.fromPartition(partition), true);
+    applyProxyTo(session.fromPartition(partition));
   }
   const w = new BrowserWindow({
     width: 1280, height: 820, minWidth: 860, minHeight: 560,
@@ -990,7 +1030,7 @@ function focusOrCreateMain() {
 ipcMain.on('open-private-window', (e, url) => {
   createWindow({ private: true, url: typeof url === 'string' ? url : '' });
 });
-ipcMain.on('open-normal-window', () => { focusOrCreateMain(); });
+ipcMain.on('open-normal-window', () => { createWindow(); });
 
 /* ---------------- in-app auto-update ----------------
  * Manifest: update.json on GitHub (pcVersion/pcUrl, optional
@@ -1183,6 +1223,7 @@ app.whenReady().then(() => {
   refreshShieldSets();
   wireSession(session.defaultSession, false);
   wireSession(session.fromPartition('vantor-private'), true); // legacy in-window private tabs
+  applyProxyAll();
   loadEnabledExtensions().catch((e) => crashLog('extensions-ready', e));
   createWindow();
   setTimeout(() => { checkForUpdates(false); },
@@ -1326,6 +1367,25 @@ app.on('web-contents-created', (event, contents) => {
     });
     contents.on('enter-html-full-screen', () => { const o = windowForGuest(contents.id); if (o) o.setFullScreen(true); });
     contents.on('leave-html-full-screen', () => { const o = windowForGuest(contents.id); if (o) o.setFullScreen(false); });
+    // Browser shortcuts must work while a page has focus, not only in
+    // the chrome: forward handled combos to the owning window.
+    contents.on('before-input-event', (event, input) => {
+      if (input.type !== 'keyDown') return;
+      const mod = input.control || input.meta;
+      const key = String(input.key || '').toLowerCase();
+      const handled = (mod && ['t','n','w','d','f','h','j','l','r','p','o','b','a','g',
+          '=','+','-','0','tab','delete','1','2','3','4','5','6','7','8','9'].includes(key)) ||
+        (input.alt && (key === 'arrowleft' || key === 'arrowright')) || key === 'f11';
+      if (!handled) return;
+      const owner = windowForGuest(contents.id);
+      if (!owner) return;
+      event.preventDefault();
+      try {
+        owner.webContents.send('shortcut', { key: input.key,
+          ctrlKey: !!input.control, metaKey: !!input.meta,
+          shiftKey: !!input.shift, altKey: !!input.alt });
+      } catch (e) { /* window gone */ }
+    });
     contents.setWindowOpenHandler(({ url, disposition }) => {
       if (/^(https?|about):/.test(url)) {
         if (!store.settings.popups && disposition === 'new-window') return { action: 'deny' };
@@ -1344,7 +1404,7 @@ ipcMain.handle('get-state', (e) => {
   if (isPrivateSender(e.sender)) {
     // Sanitised copy: a private window never sees history, downloads,
     // restored tabs, notes or saved site decisions.
-    return { ...store, bookmarks: [], folders: [], quickLinks: [],
+    return { ...store, bookmarks: [], folders: [], readingList: [], quickLinks: [],
       history: [], downloads: [], sessionTabs: [],
       notes: '', siteSettings: {}, sitePermissions: {}, searchHistory: [], searchApi: undefined,
       extensions: [], sync: { enabled: false, includeHistory: false, auto: false,
@@ -1358,11 +1418,18 @@ ipcMain.on('save-state', (e, partial) => {
   try {
     if (partial && typeof partial === 'object') {
       const mainOwned = { extensions: store.extensions, sync: store.sync,
-        searchApi: store.searchApi, searchUiV13: store.searchUiV13 };
+        searchApi: store.searchApi, searchUiV13: store.searchUiV13,
+        proxy: store.proxy };
       store = { ...store, ...partial, ...mainOwned,
         settings: { ...DEFAULT_SETTINGS, ...(partial.settings || store.settings) } };
       if (Array.isArray(store.history) && store.history.length > 5000) store.history.length = 5000;
-      if (Array.isArray(store.downloads) && store.downloads.length > 200) store.downloads.length = 200;
+      if (Array.isArray(store.downloads)) {
+        // Private-tab downloads are live UI only — never persisted,
+        // even when a normal tab's save ships the whole state.
+        store.downloads = store.downloads.filter((d) => d && !d.isPrivate).slice(0, 200);
+      }
+      if (!Array.isArray(store.readingList)) store.readingList = [];
+      if (store.readingList.length > 2000) store.readingList.length = 2000;
       refreshShieldSets();
       saveStore();
       scheduleAutoSync();
@@ -1614,6 +1681,33 @@ ipcMain.handle('clear-data', async (e, what) => {
   return true;
 });
 ipcMain.handle('app-version', () => app.getVersion());
+/* Import bookmarks and settings: a Netscape bookmark HTML file as
+ * exported by Chrome/Brave/Firefox/Edge. Bookmarks + folders merge
+ * into the store (duplicates skipped); nothing else is read. */
+ipcMain.handle('import-bookmarks-html', async (e) => {
+  if (isPrivateSender(e.sender)) throw new Error('Import is unavailable in private windows.');
+  const rec = recordForSender(e.sender);
+  const picked = await dialog.showOpenDialog(rec ? rec.win : win, {
+    title: 'Import bookmarks and settings',
+    properties: ['openFile'],
+    filters: [{ name: 'Bookmark HTML file', extensions: ['html', 'htm'] },
+      { name: 'All files', extensions: ['*'] }]
+  });
+  if (picked.canceled || !picked.filePaths.length) return null;
+  const file = picked.filePaths[0];
+  const stat = fs.statSync(file);
+  if (stat.size > 32 * 1024 * 1024) throw new Error('That file is too large to be a bookmark export.');
+  const parsed = bookmarkData.parseBookmarkHtml(fs.readFileSync(file, 'utf8'));
+  if (!parsed.bookmarks.length) {
+    throw new Error('No bookmarks found in that file. Export bookmarks as HTML from Chrome, Brave, Firefox or Edge first.');
+  }
+  const merged = bookmarkData.mergeBookmarks(store.bookmarks, store.folders, parsed);
+  store.bookmarks = merged.bookmarks;
+  store.folders = merged.folders;
+  saveStore();
+  return { added: merged.added, found: parsed.bookmarks.length,
+    bookmarks: store.bookmarks, folders: store.folders };
+});
 /* Guest preload (all frames): path for the renderer to attach, config
  * for the preload itself, and live setting-toggle broadcast to every
  * guest frame (iframes included). */
@@ -1950,6 +2044,13 @@ function dlRequest(url, headers, redirects) {
       if ([301,302,303,307,308].includes(res.statusCode) && res.headers.location) {
         res.resume();
         if ((redirects || 0) >= 6) return reject(new Error('Too many redirects'));
+        // A redirect must not smuggle the download onto a streaming
+        // host or an HLS/DASH manifest the first URL passed as clean.
+        let target = '';
+        try { target = new URL(res.headers.location, url).toString(); } catch (e) { /* below */ }
+        if (!target || !dlUrlAllowed(target)) {
+          return reject(new Error('That file cannot be downloaded directly'));
+        }
         return resolve(dlRequest(new URL(res.headers.location, url).toString(),
           headers, (redirects || 0) + 1));
       }
@@ -2107,6 +2208,10 @@ ipcMain.handle('downloads-list', (e) => {
 });
 ipcMain.handle('download-start', async (e, opts) => {
   const rec = recordForSender(e.sender);
+  if (!opts || !dlUrlAllowed(opts.url)) return null;
+  try {
+    if (opts.referer && mediaHostBlocked(new URL(opts.referer).hostname)) return null;
+  } catch (err) { /* unparsable referer: url check above already passed */ }
   let cookie = '';
   try {
     const ses = rec && rec.isPrivate && rec.partition
@@ -2136,3 +2241,258 @@ ipcMain.on('downloads-clear-completed', () => {
   }
   dlPersist();
 });
+
+/* ---------------- downloads library (folder view) ----------------
+ * Lists the real files in the OS download folder so they can be
+ * opened, played in Vero, revealed or deleted from the Downloads
+ * page. A private window only ever sees files it downloaded itself
+ * this session. Deleting goes to the Recycle Bin (shell.trashItem)
+ * and is refused for anything outside the download folder or still
+ * downloading. */
+const LIBRARY_MEDIA_EXTS = ['mp4','webm','mkv','mov','avi','mp3','m4a','ogg','wav','flac'];
+function libraryEntry(full, name) {
+  try {
+    const st = fs.statSync(full);
+    const ext = st.isDirectory() ? '' : dlExtOf(name);
+    return { name, path: full, size: st.isDirectory() ? 0 : st.size,
+      mtime: st.mtimeMs, isDir: st.isDirectory(), ext,
+      media: LIBRARY_MEDIA_EXTS.includes(ext) };
+  } catch (e) { return null; }
+}
+ipcMain.handle('downloads-library', (e) => {
+  const dir = app.getPath('downloads');
+  const rec = recordForSender(e.sender);
+  if (rec && rec.isPrivate) {
+    const mine = new Set(privateDownloadFiles.get(e.sender.id) || []);
+    for (const it of dlItems.values()) {
+      if (it.isPrivate && it.ownerId === e.sender.id && it.state === 'completed') {
+        mine.add(it.path);
+      }
+    }
+    return { dir: '', private: true,
+      files: [...mine].map((f) => libraryEntry(f, path.basename(f)))
+        .filter(Boolean).sort((a, b) => b.mtime - a.mtime) };
+  }
+  let names = [];
+  try { names = fs.readdirSync(dir); } catch (err) { names = []; }
+  const files = names
+    .map((name) => libraryEntry(path.join(dir, name), name))
+    .filter(Boolean)
+    .sort((a, b) => (b.isDir - a.isDir) || (b.mtime - a.mtime))
+    .slice(0, 500);
+  return { dir, private: false, files };
+});
+ipcMain.handle('downloads-delete-file', async (e, target) => {
+  const dir = path.resolve(app.getPath('downloads'));
+  const full = path.resolve(String(target || ''));
+  const rec = recordForSender(e.sender);
+  if (rec && rec.isPrivate) {
+    const mine = privateDownloadFiles.get(e.sender.id) || new Set();
+    const owned = mine.has(full) || [...dlItems.values()].some((it) =>
+      it.isPrivate && it.ownerId === e.sender.id && path.resolve(it.path) === full);
+    if (!owned) return { ok: false, error: 'That file is not a private download from this window.' };
+  } else if (full !== dir && !full.startsWith(dir + path.sep)) {
+    return { ok: false, error: 'Only files in the download folder can be deleted here.' };
+  }
+  if (full === dir) return { ok: false, error: 'The download folder itself cannot be deleted.' };
+  for (const it of dlItems.values()) {
+    if (it.state === 'downloading' && path.resolve(it.path) === full) {
+      return { ok: false, error: 'That file is still downloading.' };
+    }
+  }
+  try {
+    await shell.trashItem(full);
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: 'Could not delete that file.' };
+  }
+});
+
+/* ---------------- VPN (VPN Gate + OpenVPN) & manual proxy ----------------
+ * VPN Gate servers are OpenVPN servers run by volunteers. There is
+ * no fake "connected": Vero only reports connected when a real
+ * openvpn process it launched prints "Initialization Sequence
+ * Completed". If OpenVPN is not installed, the user gets a clear
+ * message and can download the .ovpn config to use elsewhere.
+ * A system OpenVPN tunnel covers normal and private windows alike.
+ * The manual SOCKS5/HTTP proxy is separate and applies per session
+ * (normal + private) via session.setProxy. */
+const VPN_GATE_URL = 'https://www.vpngate.net/api/iphone/';
+let vpnServers = [];
+let vpnFetchedAt = 0;
+let vpnProc = null;
+let vpnConfigPath = '';
+let vpnState = { state: 'disconnected', serverId: '', country: '',
+  hostName: '', logTail: [], error: '' };
+function broadcastVpn() {
+  for (const r of windows.values()) {
+    if (!r.win.isDestroyed()) {
+      try { r.win.webContents.send('vpn-status', vpnStatus()); } catch (e) { /* gone */ }
+    }
+  }
+}
+function findOpenVpn() {
+  const candidates = [];
+  if (process.platform === 'win32') {
+    candidates.push(
+      'C:\\Program Files\\OpenVPN\\bin\\openvpn.exe',
+      'C:\\Program Files (x86)\\OpenVPN\\bin\\openvpn.exe',
+      'C:\\Program Files\\OpenVPN Connect\\openvpn.exe');
+  }
+  for (const dir of String(process.env.PATH || '').split(path.delimiter)) {
+    if (!dir) continue;
+    candidates.push(path.join(dir, process.platform === 'win32' ? 'openvpn.exe' : 'openvpn'));
+  }
+  for (const c of candidates) {
+    try { if (fs.existsSync(c)) return c; } catch (e) { /* ignore */ }
+  }
+  return '';
+}
+function vpnStatus() {
+  const bin = findOpenVpn();
+  return { openvpnFound: !!bin, openvpnPath: bin,
+    connection: { ...vpnState }, proxy: store.proxy,
+    serverCount: vpnServers.length, fetchedAt: vpnFetchedAt };
+}
+async function fetchVpnServers(force) {
+  if (!force && vpnServers.length && Date.now() - vpnFetchedAt < 10 * 60 * 1000) {
+    return vpnServers;
+  }
+  const res = await fetchWithTimeout(VPN_GATE_URL, {
+    headers: { 'User-Agent': 'Vero/' + app.getVersion(), Accept: 'text/plain' }
+  }, 30000);
+  if (!res.ok) throw new Error('VPN Gate list failed (HTTP ' + res.status + ')');
+  const parsed = vpnData.parseVpnGateCsv(await res.text());
+  if (!parsed.length) throw new Error('VPN Gate returned no usable servers.');
+  vpnServers = parsed;
+  vpnFetchedAt = Date.now();
+  return vpnServers;
+}
+function vpnLog(line) {
+  const clean = String(line || '').trim();
+  if (!clean) return;
+  vpnState.logTail = [...vpnState.logTail, clean].slice(-8);
+  if (/Initialization Sequence Completed/i.test(clean)) {
+    vpnState.state = 'connected'; vpnState.error = '';
+  } else if (/AUTH_FAILED|TLS Error|Cannot open TUN|exiting due to fatal error/i.test(clean)) {
+    if (vpnState.state !== 'connected') {
+      vpnState.state = 'failed';
+      vpnState.error = clean.slice(0, 200);
+    }
+  }
+  broadcastVpn();
+}
+function stopVpn() {
+  if (vpnConfigPath) {
+    try { fs.unlinkSync(vpnConfigPath); } catch (e) { /* already gone */ }
+    vpnConfigPath = '';
+  }
+  if (vpnProc) {
+    try { vpnProc.kill(); } catch (e) { /* already gone */ }
+    vpnProc = null;
+  }
+  vpnState = { state: 'disconnected', serverId: '', country: '',
+    hostName: '', logTail: vpnState.logTail, error: '' };
+  broadcastVpn();
+}
+ipcMain.handle('vpn-status', () => vpnStatus());
+ipcMain.handle('vpn-servers', async (e, force) => {
+  const list = await fetchVpnServers(!!force);
+  return { servers: list.map(vpnData.publicServer), fetchedAt: vpnFetchedAt,
+    status: vpnStatus() };
+});
+ipcMain.handle('vpn-connect', async (e, serverId) => {
+  const server = vpnServers.find((x) => x.id === serverId);
+  if (!server) return { ok: false, error: 'Refresh the server list first.' };
+  const bin = findOpenVpn();
+  if (!bin) {
+    return { ok: false, reason: 'no-openvpn',
+      error: 'OpenVPN is not installed on this PC, so Vero cannot connect. ' +
+        'Install OpenVPN (openvpn.net), or download the config file and use it in another OpenVPN app.' };
+  }
+  stopVpn();
+  // Temp config only (deleted on disconnect/exit) so connecting from
+  // a private window leaves no server record in the profile.
+  const safeName = server.hostName.replace(/[^a-z0-9.-]/gi, '_');
+  const configPath = path.join(app.getPath('temp'), 'vero-vpn-' + safeName + '.ovpn');
+  vpnConfigPath = configPath;
+  fs.writeFileSync(configPath,
+    Buffer.from(server.configBase64, 'base64').toString('utf8'));
+  vpnState = { state: 'connecting', serverId: server.id,
+    country: server.country, hostName: server.hostName, logTail: [], error: '' };
+  broadcastVpn();
+  try {
+    vpnProc = spawn(bin, ['--config', configPath, '--verb', '3'],
+      { windowsHide: true });
+  } catch (err) {
+    vpnState.state = 'failed';
+    vpnState.error = String((err && err.message) || err);
+    broadcastVpn();
+    return { ok: false, error: vpnState.error };
+  }
+  const onData = (buf) => String(buf).split(/\r?\n/).forEach(vpnLog);
+  vpnProc.stdout.on('data', onData);
+  vpnProc.stderr.on('data', onData);
+  vpnProc.on('error', (err) => {
+    vpnState.state = 'failed';
+    vpnState.error = String((err && err.message) || err) +
+      ' — on Windows OpenVPN may need administrator rights and the TAP/Wintun driver.';
+    vpnProc = null; broadcastVpn();
+  });
+  vpnProc.on('exit', (code) => {
+    const was = vpnState.state;
+    vpnProc = null;
+    if (was === 'connecting' || was === 'connected') {
+      vpnState.state = was === 'connected' ? 'disconnected' : 'failed';
+      if (was === 'connecting' && !vpnState.error) {
+        vpnState.error = 'OpenVPN exited (code ' + code + '). On Windows it may ' +
+          'need administrator rights and the TAP/Wintun driver; try another server.';
+      }
+    }
+    broadcastVpn();
+  });
+  return { ok: true, status: vpnStatus() };
+});
+ipcMain.handle('vpn-disconnect', () => { stopVpn(); return vpnStatus(); });
+ipcMain.handle('vpn-download-config', async (e, serverId) => {
+  const server = vpnServers.find((x) => x.id === serverId);
+  if (!server) return { ok: false, error: 'Refresh the server list first.' };
+  const rec = recordForSender(e.sender);
+  const safeName = server.hostName.replace(/[^a-z0-9.-]/gi, '_');
+  const picked = await dialog.showSaveDialog(rec ? rec.win : win, {
+    title: 'Save OpenVPN config',
+    defaultPath: path.join(app.getPath('downloads'), safeName + '.ovpn'),
+    filters: [{ name: 'OpenVPN config', extensions: ['ovpn'] }]
+  });
+  if (picked.canceled || !picked.filePath) return { ok: false, cancelled: true };
+  fs.writeFileSync(picked.filePath,
+    Buffer.from(server.configBase64, 'base64').toString('utf8'));
+  return { ok: true, path: picked.filePath };
+});
+function applyProxyTo(ses) {
+  try {
+    const rules = vpnData.proxyRules(store.proxy);
+    const cfg = rules
+      ? { proxyRules: rules, proxyBypassRules: '<local>' }
+      : { mode: 'direct' };
+    const r = ses.setProxy(cfg);
+    if (r && r.catch) r.catch(() => {});
+  } catch (e) { crashLog('setProxy', e); }
+}
+function applyProxyAll() {
+  applyProxyTo(session.defaultSession);
+  applyProxyTo(session.fromPartition('vantor-private'));
+  for (const r of windows.values()) {
+    if (r.isPrivate && r.partition) applyProxyTo(session.fromPartition(r.partition));
+  }
+}
+ipcMain.handle('proxy-set', async (e, input) => {
+  const v = vpnData.validateProxy(input || {});
+  if (!v.ok) return { ok: false, error: v.error };
+  store.proxy = v.proxy;
+  saveStore();
+  applyProxyAll();
+  broadcastVpn();
+  return { ok: true, status: vpnStatus() };
+});
+app.on('before-quit', () => { if (vpnProc) { try { vpnProc.kill(); } catch (e) { /* ignore */ } } });
